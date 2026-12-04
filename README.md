@@ -23,8 +23,21 @@ irix/ci/             builds, installs and describes the inst package in the IRIX
 macos/               sources, Makefile, build-intel.sh (the Intel binary), tests, README.md
 macos/ci/            builds and packages the agent in the Panther guest of the macosx-ppc runner
 ci/                  runner side, both platforms: package registry and verfuegbar publisher uploads
-.forgejo/workflows/  one workflow per agent: <platform>-qemu_guest_agent.yml
+tests/               host tests of both agents' portable code (make -C tests)
+.forgejo/workflows/  one workflow per agent: <platform>-qemu_guest_agent.yml, and ci.yml
 ```
+
+## Host tests
+
+`make -C tests` builds each agent's portable code on a Linux host, with ASan, UBSan and warnings
+as errors, and runs it twice: as `test_agent`, which is the agent's own `selftest.c` (without
+its checks of the guest-only commands) plus the cases the self-test leaves out, and as the agent
+binary itself, through its `tests/stdio.sh` and `tests/agent/cli.sh`. The guest-only parts
+(hardware, system, freeze, user, install, vsock) are stood in for and are tested in the
+guests. `ci.yml` runs the host tests on every pull request and push, with coverage
+([gocov](https://code.stei.gr/coverage)), and lints `ci/` with shellcheck and the sources with
+cppcheck. The host tests live outside `irix/` and `macos/` so that changing them does not
+rebuild and republish an agent.
 
 ## Releases
 
