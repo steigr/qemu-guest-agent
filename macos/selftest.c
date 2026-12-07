@@ -552,6 +552,157 @@ static void test_logstream(void)
     unlink(moved);
 }
 
+/* Reads session pid until its output holds want (NULL: until it exits), at most ~10 s. Appends
+ * what it read to out and err; *code is the exit code, 128 + a signal, or -1 while it runs. */
+static int session_until(qga_i64 pid, const char *want, sbuf *out, sbuf *err, int *code)
+{
+    int k;
+
+    *code = -1;
+    for (k = 0; k < 500; k++) {
+        char req[160];
+        json *keep, *r;
+        int exited = 0;
+
+        qga_poll_service();
+        sprintf(req, "{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":%lld}}", pid);
+        r = call(req, &keep);
+        if (!r) {
+            json_free(keep);
+            return 0;
+        }
+        {
+            json *o = json_obj_get(r, "out-data"), *e = json_obj_get(r, "err-data");
+
+            if (o)
+                base64_decode(o->s, strlen(o->s), out);
+            if (e && err)
+                base64_decode(e->s, strlen(e->s), err);
+        }
+        if (json_obj_get(r, "exited") && json_obj_get(r, "exited")->b) {
+            exited = 1;
+            if (json_obj_get(r, "exitcode"))
+                *code = (int)json_obj_get(r, "exitcode")->i;
+            else if (json_obj_get(r, "signal"))
+                *code = 128 + (int)json_obj_get(r, "signal")->i;
+        }
+        json_free(keep);
+        if (want && out->len && strstr(sb_cstr(out), want))
+            return 1;
+        if (exited)
+            return want == NULL;
+        usleep(20000);
+    }
+    return 0;
+}
+
+static qga_i64 session_start(const char *req)
+{
+    json *keep, *r = call(req, &keep);
+    qga_i64 pid = r && json_obj_get(r, "pid") ? json_obj_get(r, "pid")->i : -1;
+
+    json_free(keep);
+    return pid;
+}
+
+static int session_send(qga_i64 pid, const char *b64, int eof)
+{
+    char req[256];
+    json *keep, *r;
+    int ok;
+
+    sprintf(req, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld,\"input-data\":\"%s\"%s}}",
+            pid, b64, eof ? ",\"eof\":true" : "");
+    r = call(req, &keep);
+    ok = r && json_obj_get(r, "closed") && !json_obj_get(r, "closed")->b;
+    json_free(keep);
+    return ok;
+}
+
+/* Sessions: a terminal of the size asked for, typed input echoed and read, a resize the command
+ * hears, a pipe session's stdin to its end and stdout and stderr apart, and a signal. */
+static void test_session(void)
+{
+    sbuf out, err;
+    qga_i64 pid;
+    int code;
+    char req[256];
+    json *keep, *r;
+
+    sb_init(&out);
+    sb_init(&err);
+
+    /* A terminal: stdin is one, of 30 rows and 100 columns, and what is typed is echoed. */
+    pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
+                        "\"[ -t 0 ] && echo isatty; stty size; read x; echo got:$x; exit 5\"],"
+                        "\"tty\":true,\"stdin\":true,\"rows\":30,\"cols\":100}}");
+    CHECK(pid > 0);
+    if (pid > 0) {
+        CHECK(session_until(pid, "30 100", &out, NULL, &code));
+        CHECK(strstr(sb_cstr(&out), "isatty") != NULL);
+        CHECK(session_send(pid, "aGVsbG8K", 0));            /* "hello\n" */
+        CHECK(session_until(pid, NULL, &out, NULL, &code));
+        CHECK(strstr(sb_cstr(&out), "hello\r\n") != NULL);  /* the echo, through onlcr */
+        CHECK(strstr(sb_cstr(&out), "got:hello") != NULL);
+        CHECK(code == 5);
+    }
+
+    /* A resize reaches the command as SIGWINCH, and the size it reads is the new one. */
+    sb_reset(&out);
+    pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
+                        "\"trap 'stty size; exit 0' WINCH; echo ready; while :; do sleep 1; done\"],"
+                        "\"tty\":true,\"rows\":24,\"cols\":80}}");
+    CHECK(pid > 0);
+    if (pid > 0) {
+        CHECK(session_until(pid, "ready", &out, NULL, &code));
+        sprintf(req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":40,\"cols\":132}}", pid);
+        r = call(req, &keep);
+        CHECK(r != NULL);
+        json_free(keep);
+        CHECK(session_until(pid, NULL, &out, NULL, &code));
+        CHECK(strstr(sb_cstr(&out), "40 132") != NULL);
+        CHECK(code == 0);
+    }
+
+    /* Pipes: stdin to its end, stdout and stderr apart. */
+    sb_reset(&out);
+    pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
+                        "\"cat; echo err >&2\"],\"stdin\":true}}");
+    CHECK(pid > 0);
+    if (pid > 0) {
+        CHECK(session_send(pid, "YWJj", 0));                /* "abc" */
+        CHECK(session_until(pid, "abc", &out, &err, &code));
+        CHECK(session_send(pid, "ZGVm", 1));                /* "def", and the end */
+        CHECK(session_until(pid, NULL, &out, &err, &code));
+        CHECK(out.len == 6 && memcmp(out.p, "abcdef", 6) == 0);
+        CHECK(err.len == 4 && memcmp(err.p, "err\n", 4) == 0);
+        CHECK(code == 0);
+        sprintf(req, "{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":%lld}}", pid);
+        CHECK(call(req, &keep) == NULL);                    /* forgotten once read to the end */
+        json_free(keep);
+    }
+
+    /* A signal reaches the command's process group. */
+    sb_reset(&out);
+    pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sleep\",\"arg\":[\"30\"],"
+                        "\"stream\":true}}");
+    CHECK(pid > 0);
+    if (pid > 0) {
+        sprintf(req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":15}}", pid);
+        r = call(req, &keep);
+        CHECK(r != NULL);
+        json_free(keep);
+        CHECK(session_until(pid, NULL, &out, NULL, &code));
+        CHECK(code == 128 + 15);
+    }
+
+    /* What is not a session is told so. */
+    CHECK(reply_is("{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":999999}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"PID 999999 does not exist\"}}\n"));
+    sb_free(&out);
+    sb_free(&err);
+}
+
 int qga_selftest(void)
 {
     test_json();
@@ -567,6 +718,7 @@ int qga_selftest(void)
     qga_netstat_register();
     test_file();
     test_exec();
+    test_session();
     test_netstat_rewrite();
     test_system();
     test_hw_freeze();
