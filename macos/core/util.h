@@ -34,4 +34,8 @@ void qga_log_open(const char *path);
 void qga_log(const char *fmt, ...);
 extern int qga_verbose;     /* --verbose: log every request and response */
 
+/* Every signal to its default and none blocked: what a command starts with, in the child between
+ * fork and exec (commands/exec.c). */
+void qga_default_signals(void);
+
 #endif

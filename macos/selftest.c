@@ -9,6 +9,8 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int checks = 0;
@@ -695,6 +697,33 @@ static void test_session(void)
         json_free(keep);
         CHECK(session_until(pid, NULL, &out, NULL, &code));
         CHECK(code == 128 + 15);
+    }
+
+    /* qga_default_signals itself, in a child of its own that leaves by exit() (coverage is written
+     * there, unlike in a child that execs): an ignored SIGINT is back at its default, a blocked
+     * SIGQUIT unblocked. */
+    {
+        pid_t c;
+        int st = 0;
+
+        fflush(stdout);
+        fflush(stderr);
+        c = fork();
+        if (c == 0) {
+            sigset_t quit, now;
+            int ok;
+
+            signal(SIGINT, SIG_IGN);
+            sigemptyset(&quit);
+            sigaddset(&quit, SIGQUIT);
+            sigprocmask(SIG_BLOCK, &quit, NULL);
+            qga_default_signals();
+            ok = signal(SIGINT, SIG_DFL) == SIG_DFL;
+            sigprocmask(SIG_SETMASK, NULL, &now);
+            ok = ok && !sigismember(&now, SIGQUIT);
+            exit(ok ? 0 : 1);
+        }
+        CHECK(c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }
 
     /* The agent's own signal state is not the command's: started as 10.0-10.3's SystemStarter starts
