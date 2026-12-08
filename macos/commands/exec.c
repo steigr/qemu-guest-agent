@@ -506,7 +506,7 @@ static int cmd_exec(const json *args, json **ret, char *err, size_t errlen)
         return qga_seterr(err, errlen, "fork failed: %s", strerror(e));
     }
     if (pid == 0) {
-        signal(SIGPIPE, SIG_DFL);
+        qga_default_signals();      /* what the agent ignores or blocks is not the command's */
         if (tty) {
             int s;
 

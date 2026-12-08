@@ -1,5 +1,6 @@
 #include "util.h"
 
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,4 +147,26 @@ int qga_seterr(char *err, size_t errlen, const char *fmt, ...)
     vsnprintf(err, errlen, fmt, ap);
     va_end(ap);
     return 1;
+}
+
+#ifndef NSIG
+#define NSIG 32
+#endif
+
+/* Dispositions set to ignore and the blocked mask both survive exec, and the agent's own are not
+ * the command's to keep: 10.0-10.3's SystemStarter starts the StartupItem with SIGINT ignored, as a
+ * shell's `&` does, and bash keeps a signal ignored on entry for everything it runs -- so ^C in a
+ * session on Jaguar and Panther echoed and stopped nothing, and guest-exec-signal 2 did not either
+ * (live, 2026-12-08: Perl under the agent saw $SIG{INT} = IGNORE). zsh, /bin/sh on 10.0 and 10.1,
+ * resets it. */
+void qga_default_signals(void)
+{
+    sigset_t none;
+    int s;
+
+    for (s = 1; s < NSIG; s++)
+        if (s != SIGKILL && s != SIGSTOP)
+            signal(s, SIG_DFL);
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
 }
