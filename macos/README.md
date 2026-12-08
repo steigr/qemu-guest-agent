@@ -91,6 +91,10 @@ reply: a command that runs while the host talks to it. This agent's own extensio
   is its EOF character, `^D`.
 - `guest-exec-resize {pid, rows, cols}` sets the terminal's size; the kernel tells the command with
   `SIGWINCH`. `guest-exec-signal {pid, signal}` signals the command's process group.
+- A command, session or not, starts with every signal at its default and none blocked, whatever the
+  agent's own are (since 0.4.1): 10.0-10.3's SystemStarter starts the agent with `SIGINT` ignored, and
+  bash keeps a signal ignored on entry for what it runs, so before that ^C stopped nothing on Jaguar
+  and Panther.
 - A session that is not read for 120 s is sent `SIGHUP`, and `SIGKILL` 30 s later; one that has
   exited and is not read for 150 s is forgotten. A host that went away leaves nothing behind.
 

@@ -6,6 +6,7 @@
 #include "core/dispatch.h"
 #include "core/json.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -625,7 +626,7 @@ static void test_session(void)
 {
     sbuf out, err;
     qga_i64 pid;
-    int code;
+    int code, k;
     char req[256];
     json *keep, *r;
 
@@ -694,6 +695,47 @@ static void test_session(void)
         json_free(keep);
         CHECK(session_until(pid, NULL, &out, NULL, &code));
         CHECK(code == 128 + 15);
+    }
+
+    /* The agent's own signal state is not the command's: started as 10.0-10.3's SystemStarter starts
+     * it, with SIGINT ignored, ^C on the terminal and guest-exec-signal 2 still end the command; so
+     * does SIGQUIT, though the agent blocks it. */
+    {
+        void (*was)(int) = signal(SIGINT, SIG_IGN);
+        sigset_t quit, old;
+
+        sigemptyset(&quit);
+        sigaddset(&quit, SIGQUIT);
+        sigprocmask(SIG_BLOCK, &quit, &old);
+
+        sb_reset(&out);
+        pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
+                            "\"echo ready; exec sleep 30\"],\"tty\":true,\"stdin\":true}}");
+        CHECK(pid > 0);
+        if (pid > 0) {
+            CHECK(session_until(pid, "ready", &out, NULL, &code));
+            CHECK(session_send(pid, "Aw==", 0));            /* ^C */
+            CHECK(session_until(pid, NULL, &out, NULL, &code));
+            CHECK(code == 128 + SIGINT);
+        }
+        for (k = 0; k < 2; k++) {
+            int sig = k ? SIGQUIT : SIGINT;
+
+            pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sleep\","
+                                "\"arg\":[\"30\"],\"stream\":true}}");
+            CHECK(pid > 0);
+            if (pid > 0) {
+                sprintf(req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":%d}}",
+                        pid, sig);
+                r = call(req, &keep);
+                CHECK(r != NULL);
+                json_free(keep);
+                CHECK(session_until(pid, NULL, &out, NULL, &code));
+                CHECK(code == 128 + sig);
+            }
+        }
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        signal(SIGINT, was);
     }
 
     /* What is not a session is told so. */
