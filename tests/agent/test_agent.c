@@ -907,6 +907,9 @@ main(void)
 #endif
     test_file();
     test_exec();
+#ifdef AGENT_MACOS
+    test_session();
+#endif
     test_logstream();
 
     /* What it leaves out. */

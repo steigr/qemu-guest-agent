@@ -11,7 +11,8 @@ Implemented (all commands of plan 5.1-5.3 that are feasible), 115 self-test chec
 
 - protocol: `guest-ping`, `guest-sync`, `guest-sync-id`, `guest-sync-delimited`, `guest-info`
 - file: `guest-file-open/close/read/write/seek/flush`
-- exec: `guest-exec`, `guest-exec-status`
+- exec: `guest-exec`, `guest-exec-status`; sessions (since 0.4.0, see "Sessions"): `guest-exec` with
+  `stream`, `stdin` or `tty`, and `guest-exec-read`, `-input`, `-resize`, `-signal`
 - system: `guest-get-host-name`/`-hostname`, `guest-get-time`, `guest-set-time`, `guest-get-timezone`,
   `guest-get-load`, `guest-get-osinfo`, `guest-get-vcpus`, `guest-get-fsinfo`, `guest-get-users`,
   `guest-network-get-interfaces` (IPv4 + MAC via ioctl, IPv6 by parsing `ifconfig -a`),
@@ -63,6 +64,38 @@ throwaway NetInfo user for ssh keys (dedupe, remove, reset, owner/mode), passwor
 - **`guest-set-user-password`:** `dscl . -passwd` where `/usr/bin/dscl` exists (plain text only);
   otherwise NetInfo: `niutil -createprop . /users/NAME passwd HASH` with a `crypt()` hash (DES: only the
   first 8 characters count). The password is passed to the tool as an argument, so it is briefly visible in `ps`.
+
+## Sessions
+
+What `docker exec -it` and `kubectl exec -it` are, over a channel that knows only request and
+reply: a command that runs while the host talks to it. This agent's own extension of the protocol
+(0.4.0); upstream qemu-ga has nothing like it, and the host tells by `guest-info`.
+
+- `guest-exec` takes three more booleans. `stream`: the output is read as it comes, by
+  `guest-exec-read`, and held back rather than truncated: a stream's unread output past 256 KiB is not
+  read from its pipe, so a command that writes faster than the host reads waits in `write(2)`.
+  `stdin`: stdin stays open for `guest-exec-input` until it says `eof`. `tty`: the command runs on a
+  pseudo-terminal of its own (`/dev/ptmx` from 10.4, the BSD `/dev/ptyXY` pairs before), as the leader
+  of a new session with it as its controlling terminal; stdout and stderr are the terminal, and `rows`
+  and `cols` its size. Either of the last two implies `stream`. Without `tty` the command leads a
+  process group of its own; with it and no `env`, the environment gets `HOME`, `USER`, `LOGNAME`,
+  `SHELL` and `PATH` where launchd left them out, `TERM=vt100` unless set, and it starts in the
+  account's home.
+- `guest-exec-read {pid, max-bytes}` answers what the command wrote since the last read (`out-data`,
+  `err-data`, together at most `max-bytes`, 48 KiB by default), `stdin-pending`, and `exited`, which is
+  true only once the command has exited and everything it wrote has been read: then with its
+  `exitcode` or `signal`, and the pid is forgotten. A pipe kept open by something the command left
+  running does not hold that back.
+- `guest-exec-input {pid, input-data, eof}` queues bytes for stdin (at most 256 KiB unwritten) and
+  answers `stdin-pending`, and `closed` when the command has closed its stdin. On a terminal `eof`
+  is its EOF character, `^D`.
+- `guest-exec-resize {pid, rows, cols}` sets the terminal's size; the kernel tells the command with
+  `SIGWINCH`. `guest-exec-signal {pid, signal}` signals the command's process group.
+- A session that is not read for 120 s is sent `SIGHUP`, and `SIGKILL` 30 s later; one that has
+  exited and is not read for 150 s is forgotten. A host that went away leaves nothing behind.
+
+The self-test runs a session of each kind: a terminal's size, an echo and a resize, a pipe's stdin to
+its end with stdout and stderr apart, and a signal.
 
 ## Intel
 
