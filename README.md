@@ -67,7 +67,7 @@ Actions variables and secrets:
 | `GUEST_SSH` | variable | macos | `user@host` the runner reaches the PowerPC guest as |
 | `SHARE_DIR` | variable | macos | the share on the runner |
 | `GUEST_SHARE` | variable | macos | the same share in the guest |
-| `GUEST_PASSWORD` | secret | macos | the guest account's password, for `sudo` (mkbom runs as root) |
+| `MACOS_GUEST_PASSWORD` | variable (the organisation's) | macos | the guest account's password, for `sudo` (mkbom runs as root); the scripts read it as `GUEST_PASSWORD` |
 
 The scripts take the same names from the environment and stop when one is missing, rather than
 falling back to a default.
