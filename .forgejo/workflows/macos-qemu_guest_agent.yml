@@ -8,7 +8,7 @@
 #   vars.GUEST_SSH            user@host the runner reaches the guest as, with its own key
 #   vars.SHARE_DIR            the share on the runner
 #   vars.GUEST_SHARE          the same share in the guest
-#   secrets.GUEST_PASSWORD    the guest account's password, for sudo (mkbom runs as root)
+#   vars.MACOS_GUEST_PASSWORD the guest account's password, for sudo (mkbom runs as root); the organisation's
 #   secrets.PUBLISHER_URL     the verfuegbar publisher's service
 #   vars.PUBLISHER_AUDIENCE   the audience the publisher accepts
 #
@@ -69,7 +69,7 @@ jobs:
 
       - name: Package
         env:
-          GUEST_PASSWORD: ${{ secrets.GUEST_PASSWORD }}
+          GUEST_PASSWORD: ${{ vars.MACOS_GUEST_PASSWORD }}
         run: |
           set -eu
           . src/macos/ci/component.sh
@@ -112,7 +112,7 @@ jobs:
           sh src/ci/publish-package.sh "$PACKAGE" "$version" dist/*
 
   # The Intel releases' agent, on the runner beside the Snow Leopard guest (deploy/ci/git-stei-gr-macos-snowleopard.yaml
-  # in steigr/qemu-vm-container-macos-guest), whose Xcode 3.2.6 builds `make intel`: one binary, i386 and x86_64, for
+  # in virtualization/dompteur), whose Xcode 3.2.6 builds `make intel`: one binary, i386 and x86_64, for
   # 10.4 to 10.15. After the PowerPC job, because that one replaces the package version and this one adds to it; then
   # verfüg.bar, once, with every file of the version. The same variables as the PowerPC job: both runners reach their
   # guest at the same address and share.
