@@ -83,6 +83,11 @@ int main(int argc, char **argv)
     const char *pidfile = QGA_PIDFILE;
     int k, daemonize = 0, have_log = 0;
 
+    /* An ignored SIGCHLD survives exec, and with it the kernel reaps every child at once: no
+     * guest-exec would be seen to finish (commands/exec.c's service_proc), and system(), which
+     * --install uses, would fail. Before anything here starts a process. */
+    signal(SIGCHLD, SIG_DFL);
+
     find_self(argv[0]);
     if (argc >= 4 && strcmp(argv[1], "--applet") == 0 && strcmp(argv[2], "stat") == 0)
         return qga_applet_stat(argc - 3, argv + 3);

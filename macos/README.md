@@ -95,6 +95,10 @@ reply: a command that runs while the host talks to it. This agent's own extensio
   agent's own are (since 0.4.1): 10.0-10.3's SystemStarter starts the agent with `SIGINT` ignored, and
   bash keeps a signal ignored on entry for what it runs, so before that ^C stopped nothing on Jaguar
   and Panther.
+- A command's exit status is known even where the agent was started with `SIGCHLD` ignored (since
+  0.4.2): the agent puts it back at its default first. Before, the kernel reaped the command and
+  `guest-exec-status` answered `"exited": false` for ever. A status lost in some other way is an
+  error, once a session's output has been read.
 - A session that is not read for 120 s is sent `SIGHUP`, and `SIGKILL` 30 s later; one that has
   exited and is not read for 150 s is forgotten. A host that went away leaves nothing behind.
 
