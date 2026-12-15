@@ -388,6 +388,48 @@ static void test_exec(void)
         }
         CHECK(exited);
     }
+
+    /* A child whose status the kernel threw away, as it does while SIGCHLD is ignored, is over: an
+     * error, and not "exited": false for ever. A kernel that keeps the status all the same answers
+     * as usual, which is as good. The pid is forgotten either way, and what a session's command
+     * wrote is still read first. */
+    {
+        void (*was)(int) = signal(SIGCHLD, SIG_IGN);
+        int stream;
+
+        for (stream = 0; stream < 2; stream++) {
+            char req[160];
+            int over = 0, wrote = 0;
+
+            sprintf(req, "{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\","
+                         "\"arg\":[\"-c\",\"echo out\"],\"stream\":%s}}", stream ? "true" : "false");
+            r = call(req, &keep);
+            CHECK(r != NULL);
+            if (!r) {
+                json_free(keep);
+                continue;
+            }
+            pid = json_obj_get(r, "pid")->i;
+            json_free(keep);
+            sprintf(req, "{\"execute\":\"guest-exec-%s\",\"arguments\":{\"pid\":%lld}}",
+                    stream ? "read" : "status", pid);
+            for (k = 0; k < 250 && !over; k++) {
+                r = call(req, &keep);
+                over = !r || json_obj_get(r, "exited")->b;
+                if (r && json_obj_get(r, "out-data") && strcmp(json_obj_get(r, "out-data")->s, "b3V0Cg==") == 0)
+                    wrote = 1;
+                json_free(keep);
+                if (!over)
+                    usleep(20000);
+            }
+            CHECK(over);
+            CHECK(!stream || wrote);
+            r = call(req, &keep);
+            CHECK(r == NULL);                               /* forgotten */
+            json_free(keep);
+        }
+        signal(SIGCHLD, was);
+    }
 }
 
 static void rewrites(const char *in, const char *expect)

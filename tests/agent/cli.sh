@@ -109,6 +109,47 @@ if ! grep -q '"exited":true' "$tmp/status" || ! grep -q '"exitcode":7' "$tmp/sta
 fi
 
 if [ "$agent_dir" = macos ]; then
+    # The same from a launcher that ignores SIGCHLD, which exec hands on: main() takes it back, so
+    # the command's status is there to be told. perl, because a shell will not ignore it for others.
+    mkfifo "$tmp/in2"
+    perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV or die "$!\n"' "$bin" --tty - < "$tmp/in2" > "$tmp/got" &
+    agent=$!
+    exec 3> "$tmp/in2"
+    printf '{"execute":"guest-exec","arguments":{"path":"/bin/sh","arg":["-c","exit 7"]}}\n' >&3
+    i=0
+    while [ $i -lt 50 ] && ! grep -q '"pid"' "$tmp/got"; do sleep 0.1; i=$((i + 1)); done
+    pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$tmp/got")
+    sleep 1
+    printf '{"execute":"guest-exec-status","arguments":{"pid":%s}}\n' "$pid" >&3
+    exec 3>&-
+    wait $agent
+    tail -n 1 "$tmp/got" | grep -q '"exited":true.*"exitcode":7' ||
+        { fail "guest-exec started with SIGCHLD ignored"; cat "$tmp/got"; }
+
+    # A log that filled up says how much it dropped once it drains.
+    mkfifo "$tmp/slow"
+    exec 4<> "$tmp/slow"
+    { i=0; while [ $i -lt 2000 ]; do echo '{"execute":"guest-ping"}'; i=$((i + 1)); done; } > "$tmp/pings"
+    mkfifo "$tmp/in3"
+    "$bin" --tty - --verbose --log "$tmp/slow" < "$tmp/in3" > "$tmp/got" &
+    agent=$!
+    exec 3> "$tmp/in3"
+    cat "$tmp/pings" >&3
+    i=0
+    while [ $i -lt 100 ] && [ "$(grep -c return "$tmp/got")" -lt 2000 ]; do sleep 0.1; i=$((i + 1)); done
+    # Without this shell's ends of the two FIFOs: a reader that kept them would hold the agent's
+    # input open, and its own.
+    cat "$tmp/slow" > "$tmp/drained" 3>&- 4>&- &
+    reader=$!
+    sleep 1
+    echo '{"execute":"guest-ping"}' >&3
+    sleep 1
+    exec 3>&- 4>&-
+    wait $agent
+    wait $reader
+    grep -q 'bytes of log dropped: the log did not drain' "$tmp/drained" ||
+        { fail "dropped log bytes are said"; tail -n 3 "$tmp/drained"; }
+
     # vsock asked for, and no device: said in the log, and stdin/stdout still served.
     got=$(printf '{"execute":"guest-ping"}\n' | "$bin" --tty - --vsock 7700 --log "$tmp/vlog")
     expect "stdin/stdout beside a vsock port that fails" '{"return":{}}' "$got"

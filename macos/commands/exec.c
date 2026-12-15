@@ -46,6 +46,7 @@ typedef struct {
     int used;
     pid_t pid;
     int reaped;
+    int lost;                       /* reaped, but not by the agent: no status */
     int status;
     int capture;
     int in_fd, out_fd, err_fd;      /* parent ends, -1 when closed */
@@ -186,10 +187,18 @@ static void service_proc(proc *p)
     drain(&p->out_fd, &p->out, &p->out_trunc, p->stream, &p->out_off);
     drain(&p->err_fd, &p->err, &p->err_trunc, p->stream, &p->err_off);
     if (!p->reaped) {
-        int st;
+        int st = 0;
         pid_t r = waitpid(p->pid, &st, WNOHANG);
 
-        if (r == p->pid) {
+        /* ECHILD: the child is gone and its status with it. The kernel reaps the children of a
+         * process that ignores SIGCHLD, and a launcher can leave the agent so across exec. Without
+         * this, guest-exec-status said "exited": false for as long as anyone asked: on 2026-09-27
+         * and 2026-10-08 El Capitan's installer agent never said that a `diskutil list` it had run
+         * had exited, and `ps -p` found no such process. main() puts SIGCHLD back at its default;
+         * this is for whatever is left. */
+        if (r < 0 && errno == ECHILD)
+            p->lost = 1;
+        if (r == p->pid || p->lost) {
             p->reaped = 1;
             p->status = st;
             /* Final drain: whatever the child wrote before exiting is in the pipes. A session
@@ -652,6 +661,14 @@ static size_t hand_over(json *o, const char *key, sbuf *b, size_t *off, size_t m
     return n;
 }
 
+static int lost_error(proc *p, char *err, size_t errlen)
+{
+    long pid = (long)p->pid;
+
+    free_proc(p);
+    return qga_seterr(err, errlen, "PID %ld exited, but its exit status was lost", pid);
+}
+
 static void put_exit(json *o, const proc *p)
 {
     if (WIFEXITED(p->status))
@@ -673,6 +690,8 @@ static int cmd_exec_status(const json *args, json **ret, char *err, size_t errle
         return qga_seterr(err, errlen, "PID %lld does not exist", pid);
 
     service_proc(p);
+    if (p->lost)
+        return lost_error(p, err, errlen);
     o = json_obj();
     json_obj_set(o, "exited", json_bool(p->reaped));
     if (p->reaped) {
@@ -713,7 +732,7 @@ static proc *session(const json *args, char *err, size_t errlen)
  * most max-bytes; "exited" only once it has exited and everything it wrote has been read, with its
  * exitcode or signal, after which the pid is forgotten. A pipe still held open by something the
  * command started does not keep it from having exited: what is in it then is read, and the rest is
- * not waited for. stdin-pending is what guest-exec-input was given and the command has not read. */
+ * not waited for. A command whose exit status was lost is an error once its output has been read. stdin-pending is what guest-exec-input was given and the command has not read. */
 static int cmd_exec_read(const json *args, json **ret, char *err, size_t errlen)
 {
     qga_i64 max = READ_MAX;
@@ -726,11 +745,13 @@ static int cmd_exec_read(const json *args, json **ret, char *err, size_t errlen)
     if (max <= 0 || max > CAPTURE_MAX)
         return qga_seterr(err, errlen, "max-bytes must be between 1 and %d", CAPTURE_MAX);
     service_proc(p);
+    if (p->lost && unread(&p->out, p->out_off) == 0 && unread(&p->err, p->err_off) == 0)
+        return lost_error(p, err, errlen);
     o = json_obj();
     got = hand_over(o, "out-data", &p->out, &p->out_off, (size_t)max);
     hand_over(o, "err-data", &p->err, &p->err_off, (size_t)max - got);
     json_obj_set(o, "stdin-pending", json_int((qga_i64)(p->in.len - p->in_off)));
-    if (p->reaped && unread(&p->out, p->out_off) == 0 && unread(&p->err, p->err_off) == 0) {
+    if (p->reaped && !p->lost && unread(&p->out, p->out_off) == 0 && unread(&p->err, p->err_off) == 0) {
         json_obj_set(o, "exited", json_bool(1));
         put_exit(o, p);
         free_proc(p);
