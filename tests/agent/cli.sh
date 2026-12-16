@@ -108,24 +108,24 @@ if ! grep -q '"exited":true' "$tmp/status" || ! grep -q '"exitcode":7' "$tmp/sta
     cat "$tmp/got"
 fi
 
-if [ "$agent_dir" = macos ]; then
-    # The same from a launcher that ignores SIGCHLD, which exec hands on: main() takes it back, so
-    # the command's status is there to be told. perl, because a shell will not ignore it for others.
-    mkfifo "$tmp/in2"
-    perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV or die "$!\n"' "$bin" --tty - < "$tmp/in2" > "$tmp/got" &
-    agent=$!
-    exec 3> "$tmp/in2"
-    printf '{"execute":"guest-exec","arguments":{"path":"/bin/sh","arg":["-c","exit 7"]}}\n' >&3
-    i=0
-    while [ $i -lt 50 ] && ! grep -q '"pid"' "$tmp/got"; do sleep 0.1; i=$((i + 1)); done
-    pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$tmp/got")
-    sleep 1
-    printf '{"execute":"guest-exec-status","arguments":{"pid":%s}}\n' "$pid" >&3
-    exec 3>&-
-    wait $agent
-    tail -n 1 "$tmp/got" | grep -q '"exited":true.*"exitcode":7' ||
-        { fail "guest-exec started with SIGCHLD ignored"; cat "$tmp/got"; }
+# The same from a launcher that ignores SIGCHLD, which exec hands on: main() takes it back, so
+# the command's status is there to be told. perl, because a shell will not ignore it for others.
+mkfifo "$tmp/in2"
+perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV or die "$!\n"' "$bin" --tty - < "$tmp/in2" > "$tmp/got" &
+agent=$!
+exec 3> "$tmp/in2"
+printf '{"execute":"guest-exec","arguments":{"path":"/bin/sh","arg":["-c","exit 7"]}}\n' >&3
+i=0
+while [ $i -lt 50 ] && ! grep -q '"pid"' "$tmp/got"; do sleep 0.1; i=$((i + 1)); done
+pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$tmp/got")
+sleep 1
+printf '{"execute":"guest-exec-status","arguments":{"pid":%s}}\n' "$pid" >&3
+exec 3>&-
+wait $agent
+tail -n 1 "$tmp/got" | grep -q '"exited":true.*"exitcode":7' ||
+    { fail "guest-exec started with SIGCHLD ignored"; cat "$tmp/got"; }
 
+if [ "$agent_dir" = macos ]; then
     # A log that filled up says how much it dropped once it drains.
     mkfifo "$tmp/slow"
     exec 4<> "$tmp/slow"

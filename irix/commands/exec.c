@@ -22,6 +22,7 @@ typedef struct {
     int used;
     pid_t pid;
     int reaped;
+    int lost;                       /* reaped, but not by the agent: no status */
     int status;
     int capture;
     int in_fd, out_fd, err_fd;      /* parent ends, -1 when closed */
@@ -96,10 +97,16 @@ static void service_proc(proc *p)
     drain(&p->out_fd, &p->out, &p->out_trunc);
     drain(&p->err_fd, &p->err, &p->err_trunc);
     if (!p->reaped) {
-        int st;
+        int st = 0;
         pid_t r = waitpid(p->pid, &st, WNOHANG);
 
-        if (r == p->pid) {
+        /* ECHILD: the child is gone and its status with it. The kernel reaps the children of a
+         * process that ignores SIGCHLD, and a launcher can leave the agent so across exec. Without
+         * this, guest-exec-status says "exited": false for as long as anyone asks, as the Mac OS X
+         * agent did. main() puts SIGCHLD back at its default; this is for whatever is left. */
+        if (r < 0 && errno == ECHILD)
+            p->lost = 1;
+        if (r == p->pid || p->lost) {
             p->reaped = 1;
             p->status = st;
             /* Final drain: whatever the child wrote before exiting is in the pipes. */
@@ -350,6 +357,10 @@ static int cmd_exec_status(const json *args, json **ret, char *err, size_t errle
         return qga_seterr(err, errlen, "PID %lld does not exist", pid);
 
     service_proc(p);
+    if (p->lost) {
+        free_proc(p);
+        return qga_seterr(err, errlen, "PID %lld exited, but its exit status was lost", pid);
+    }
     o = json_obj();
     json_obj_set(o, "exited", json_bool(p->reaped));
     if (p->reaped) {

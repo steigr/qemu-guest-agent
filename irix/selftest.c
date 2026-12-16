@@ -6,6 +6,7 @@
 #include "core/dispatch.h"
 #include "core/json.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -384,6 +385,36 @@ static void test_exec(void)
                 usleep(20000);
         }
         CHECK(exited);
+    }
+
+    /* A child whose status the kernel threw away, as it does while SIGCHLD is ignored, is over: an
+     * error, and not "exited": false for ever. A kernel that keeps the status all the same answers
+     * as usual, which is as good. The pid is forgotten either way. */
+    {
+        void (*was)() = (void (*)())signal(SIGCHLD, SIG_IGN);
+
+        r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\",\"exit 0\"]}}", &keep);
+        CHECK(r != NULL);
+        if (r) {
+            char req[128];
+            int over = 0;
+
+            pid = json_obj_get(r, "pid")->i;
+            json_free(keep);
+            sprintf(req, "{\"execute\":\"guest-exec-status\",\"arguments\":{\"pid\":%lld}}", pid);
+            for (k = 0; k < 250 && !over; k++) {
+                r = call(req, &keep);
+                over = !r || json_obj_get(r, "exited")->b;
+                json_free(keep);
+                if (!over)
+                    usleep(20000);
+            }
+            CHECK(over);
+            r = call(req, &keep);
+            CHECK(r == NULL);                               /* forgotten */
+        }
+        json_free(keep);
+        signal(SIGCHLD, (void (*)())was);
     }
 }
 
