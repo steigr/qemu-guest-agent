@@ -9,9 +9,10 @@ It is a port of [the Mac OS X agent](../macos).
 
 Runs on Indigo2 IMPACT (IP28) under IRIS, on GIO slots `exp0` (interrupts) and
 `exp1` (polled): 121 self-test checks and the end-to-end suite pass, and the
-installed agent comes up by itself after a cold boot and after a reboot. It has
-not run on any other machine; the binary is n32 `-mips3`, which every 6.5 machine
-can execute, but vioser itself has only run on IP28.
+installed agent comes up by itself after a cold boot and after a reboot. On a Tezro
+(IP53, IRIX 6.5.30) it serves `guest-exec`, the file commands and `guest-shutdown`
+(dompteur, 2026-12-16). The binary is n32 `-mips3`, which every 6.5 machine can
+execute.
 
 Commands:
 
@@ -37,6 +38,9 @@ Not registered: `guest-suspend-*`, `guest-fstrim`, `guest-set-vcpus`, `guest-set
   refuses file, exec, set-time, ssh-key, password and shutdown commands, and does
   not write its log. There is no timeout thaw. `/etc/qemu/fsfreeze-hook freeze|thaw`
   runs if it is executable.
+- **A command's end is always reported.** One whose exit status the kernel threw away, which it does
+  for a process that ignores `SIGCHLD`, is an error from `guest-exec-status`, and not running for
+  ever. The agent puts the signal back at its default when it starts.
 - **`guest-exec` with a missing binary:** the request succeeds and the child exits 127
   with `exec PATH: reason` on stderr. `--strict-exec` gives upstream qemu-ga semantics
   (the request fails). Captured output is capped at 1 MiB per stream.
@@ -139,7 +143,7 @@ smake test       # the self-test and the stdin/stdout framing test
 
 [`irix-qemu_guest_agent.yml`](../.forgejo/workflows/irix-qemu_guest_agent.yml) builds, self-tests
 and packages the agent in an emulated IRIX machine on a push to `main` that touches `irix/`, installs
-the package, checks it and removes it again. It publishes it to the `virtualization` organisation as
+the package, checks it, removes it and leaves it installed again. It publishes it to the `virtualization` organisation as
 the generic package
 [`irix_qemu_guest_agent`](https://git.stei.gr/virtualization/-/packages/generic/irix_qemu_guest_agent/latest),
 under its version and `latest`, and to [irix.verfüg.bar](https://irix.xn--verfg-nva.bar). The inst
@@ -148,7 +152,7 @@ as the `irix` organisation's `qemu_guest_agent`. `virtio_serial` is not in the p
 installed from [its own package](https://git.stei.gr/virtualization/virtio-drivers).
 
 ```sh
-inst -a -f qemu_guest_agent-0.1.0.tardist -I qemu_guest_agent   # installs and starts it
+inst -a -f qemu_guest_agent-0.1.1.tardist -I qemu_guest_agent   # installs and starts it
 inst -a -R qemu_guest_agent                                     # stops and removes it
 ```
 

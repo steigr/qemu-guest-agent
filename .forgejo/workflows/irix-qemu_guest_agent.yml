@@ -1,5 +1,5 @@
 # irix/qemu-guest-agent: on the irix runner, the IRIX guest builds and self-tests the agent, makes its inst package
-# with gendist, installs it with inst, checks the installed agent and removes it again. The runner then publishes it
+# with gendist, installs it with inst, checks the installed agent, removes it and installs it again, for good. The runner then publishes it
 # twice: as the generic package irix_qemu_guest_agent of this organisation (under its version and latest), and to the
 # verfuegbar publisher (irix.verfüg.bar). Both authenticate with the job's ID token, so no token is configured: the
 # registry through the Authorized Integration whose audience is the repository variable AUD (write:package), the
