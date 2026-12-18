@@ -1,0 +1,130 @@
+# aix/qemu-guest-agent: the AIX 7.3 agent (aix/).
+#
+#   host     on ubuntu-latest, on every pull request and push that touches aix/: the host tests of the
+#            portable code (aix/tests/Makefile: the agent's own selftest.c but for what only AIX has,
+#            guest-request-part, and the binary over stdin/stdout), with ASan, UBSan and warnings as
+#            errors; cppcheck on the sources, shellcheck on the scripts.
+#   package  on an AIX runner: builds and self-tests the agent on AIX, makes its installp fileset
+#            (aix/ci/build-package.sh, mkinstallp), installs it, checks the installed agent, removes
+#            it and installs it again (aix/ci/test-package.sh), and on main publishes the .bff twice:
+#            as the generic package aix_qemu_guest_agent of this organisation (under its version and
+#            latest), and to the verfuegbar publisher (updates.verfüg.bar/aix_qemu_guest_agent/).
+#
+# There is no AIX runner yet. The package job runs only where the repository variable AIX_RUNNER
+# names one: the label of a host runner that reaches an AIX 7.3 guest (dompteur's aix73) over ssh, as
+# the macOS workflow's runner reaches its Panther guest. Until then nothing is built for AIX here.
+# What that guest needs: gcc and make from the AIX Toolbox (dnf install gcc make), bos.adt.insttools
+# for mkinstallp, and root for the ssh user (installp and /etc/inittab).
+#
+# Where things are comes from Actions variables and secrets, so nothing about the infrastructure is
+# in this repository:
+#   vars.AIX_RUNNER          the runner's label; unset: no package job
+#   vars.AIX_GUEST_SSH       user@host the runner reaches the AIX guest as, with its own key
+#   vars.AUD                 the audience of the Authorized Integration that uploads packages
+#   secrets.PUBLISHER_URL    the verfuegbar publisher's service
+#   vars.PUBLISHER_AUDIENCE  the audience the publisher accepts
+# Every token is the job's ID token. Dispatched from another branch it publishes nothing.
+#
+# The version is QGA_VERSION of aix/core/dispatch.h; installp's level is it with a fourth part, 0.
+name: aix/qemu-guest-agent
+
+on:
+  push:
+    branches: [main]
+    paths: ["aix/**", "ci/**", ".forgejo/workflows/aix-qemu_guest_agent.yml"]
+  pull_request:
+    paths: ["aix/**", ".forgejo/workflows/aix-qemu_guest_agent.yml"]
+  workflow_dispatch:
+
+enable-openid-connect: true
+
+env:
+  PRODUCT: qemu_guest_agent
+  PACKAGE: aix_qemu_guest_agent
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+      - name: Install gcc, cppcheck and shellcheck
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq gcc make cppcheck shellcheck
+          gcc --version | head -1
+      - name: Lint
+        run: |
+          shellcheck aix/ci/*.sh aix/tests/stdio.sh
+          cppcheck -q --enable=warning,portability --std=c99 --error-exitcode=1 -i aix/build aix
+      - name: Host tests
+        # LeakSanitizer needs ptrace, which the runner's container does not allow.
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: make -C aix/tests
+
+  package:
+    needs: host
+    if: ${{ vars.AIX_RUNNER != '' && github.event_name != 'pull_request' }}
+    runs-on: ${{ vars.AIX_RUNNER }}
+    # One AIX guest: the runner takes one job at a time, so two packages are never built in it at once.
+    timeout-minutes: 90
+    env:
+      AIX_GUEST_SSH: ${{ vars.AIX_GUEST_SSH }}
+    steps:
+      - name: Clone
+        run: |
+          set -eu
+          rm -rf src out
+          git -c http.extraHeader="Authorization: bearer ${{ forgejo.token }}" \
+            clone --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" src
+          git -C src -c http.extraHeader="Authorization: bearer ${{ forgejo.token }}" \
+            fetch --quiet --depth 1 origin "${{ forgejo.sha }}"
+          git -C src checkout --quiet FETCH_HEAD
+          sed -n 's/.*QGA_VERSION "\(.*\)".*/\1/p' src/aix/core/dispatch.h > version.txt
+          [ -s version.txt ]
+          echo "$PACKAGE $(cat version.txt), commit $(git -C src rev-parse --short HEAD)"
+
+      - name: Build, package and test in the AIX guest
+        run: |
+          set -eu
+          : "${AIX_GUEST_SSH:?vars.AIX_GUEST_SSH is not set}"
+          ssh_() { ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes \
+                       -o LogLevel=ERROR "$AIX_GUEST_SSH" "$@"; }
+          job=/var/tmp/qga-ci-$$
+          ver=$(cat version.txt)
+          tar -C src -cf - aix | ssh_ "rm -rf $job && mkdir -p $job && cd $job && tar -xf -"
+          rc=0
+          ssh_ "cd $job && PATH=/opt/freeware/bin:\$PATH ksh aix/ci/build-package.sh $job/out &&
+                ksh aix/ci/test-package.sh $job/out/$PRODUCT-$ver.bff" || rc=$?
+          mkdir -p out
+          [ $rc -ne 0 ] || ssh_ "cat $job/out/$PRODUCT-$ver.bff" > "out/$PRODUCT-$ver.bff"
+          ssh_ "rm -rf $job"
+          [ $rc -eq 0 ]
+          ls -l out
+
+      # The registry takes uploads from main alone: a run dispatched from another branch builds,
+      # packages and checks, and publishes nothing.
+      - name: Publish to the package registry
+        if: ${{ forgejo.ref == 'refs/heads/main' }}
+        env:
+          AUD: ${{ vars.AUD }}
+        run: |
+          set -eu
+          ver=$(cat version.txt)
+          PACKAGES_JWT=$(curl --fail -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$PACKAGES_JWT"
+          export PACKAGES_JWT
+          sh src/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.bff"
+
+      - name: Publish to verfüg.bar
+        if: ${{ forgejo.ref == 'refs/heads/main' }}
+        env:
+          APPCAST: "false"
+          PUBLISHER_URL: ${{ secrets.PUBLISHER_URL }}
+          PUBLISHER_AUDIENCE: ${{ vars.PUBLISHER_AUDIENCE }}
+        run: |
+          set -eu
+          ver=$(cat version.txt)
+          sh src/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "out/$PRODUCT-$ver.bff"
