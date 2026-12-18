@@ -1,0 +1,132 @@
+# hpux/qemu-guest-agent: on the hpux runner, the HP-UX 11i v3 guest builds and self-tests the agent, makes its SD-UX
+# depot with swpackage, installs it with swinstall, checks the installed agent, removes it with swremove and installs
+# it again, for good. The runner then publishes the depot twice: as the generic package hpux_qemu_guest_agent of
+# this organisation (under its version), and to the verfuegbar publisher. Both authenticate with the job's ID token,
+# so no token is configured: the registry through the Authorized Integration whose audience is the repository
+# variable AUD (write:package), the publisher through its policy for this repository and workflow.
+#
+# THERE IS NO HP-UX RUNNER YET. So this workflow runs only when dispatched, not on a push: a push would queue a job
+# that no runner takes. Once a runner with the label hpux exists, add the push trigger the IRIX workflow has
+# (paths hpux/**, ci/**, this file). It has never run.
+#
+# The runner is a host runner with ssh to an HP-UX guest (dompteur's hpux1131, or virtualization/hpux's VM); HP-UX
+# has no share, so the checkout goes in and the depot comes out through ssh. The guest needs a C compiler:
+# HP C (C-ANSI-C, from the Application Software DVD and its codeword) at /opt/ansic/bin/cc, or gcc (HPUX_CC).
+# Where things are comes from Actions variables and secrets, so nothing about the infrastructure is in this
+# repository:
+#   vars.HPUX_GUEST_SSH       user@host[:port] the runner reaches the guest as (root), with its own key
+#   vars.HPUX_CC              optional: the guest's compiler, when it is not HP C at /opt/ansic/bin/cc
+#   vars.HPUX_CFLAGS          optional: its flags (gcc: -O2 -D_FILE_OFFSET_BITS=64)
+#   secrets.PUBLISHER_URL     the verfuegbar publisher's service
+#   vars.PUBLISHER_AUDIENCE   the audience the publisher accepts
+#   vars.UPDATES_URL          where it serves the packages, for the changelog
+#
+# The version is QGA_VERSION of hpux/core/dispatch.h, which is also the SD-UX revision. Dispatched from another
+# branch it publishes nothing.
+name: hpux/qemu-guest-agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label: hpux = any HP-UX runner, or the label of one machine"
+        required: false
+        default: hpux
+
+enable-openid-connect: true
+
+env:
+  PRODUCT: qemu-guest-agent
+  PACKAGE: hpux_qemu_guest_agent
+  CHANGELOG_PATHS: "hpux"
+
+# One guest: never build two components in it at once.
+concurrency:
+  group: hpux-guest
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ${{ github.event.inputs.runner || 'hpux' }}
+    timeout-minutes: 90
+    env:
+      HPUX_GUEST_SSH: ${{ vars.HPUX_GUEST_SSH }}
+      HPUX_CC: ${{ vars.HPUX_CC }}
+      HPUX_CFLAGS: ${{ vars.HPUX_CFLAGS }}
+    steps:
+      - name: Fetch this repository
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          rm -rf self out
+          # A header, so the job's token stays out of .git/config.
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraHeader=Authorization: Basic $auth" \
+            clone --quiet "${{ github.server_url }}/${{ github.repository }}.git" self
+          git -C self checkout --quiet "${{ github.sha }}"
+
+      - name: Work out the version
+        run: |
+          set -eu
+          sed -n 's/.*QGA_VERSION "\(.*\)".*/\1/p' self/hpux/core/dispatch.h | tee version.txt
+          [ -s version.txt ]
+
+      - name: Wait for the guest
+        run: |
+          set -eu
+          : "${HPUX_GUEST_SSH:?HPUX_GUEST_SSH (user@host[:port] of the HP-UX guest) is not set}"
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            sh self/hpux/ci/guest.sh true && exit 0
+            sleep 30
+          done
+          echo "the guest did not come up"; exit 1
+
+      - name: Build, package and test the package (guest)
+        run: |
+          set -eu
+          ver=$(cat version.txt)
+          job=/var/tmp/qga-ci-${{ github.run_id }}
+          # COPYFILE_DISABLE and ustar: HP-UX's tar reads neither pax headers nor AppleDouble files.
+          COPYFILE_DISABLE=1 tar -C self -cf - --format ustar hpux \
+            | sh self/hpux/ci/guest.sh "rm -rf $job && mkdir -p $job && cd $job && tar xf -"
+          cc=""
+          [ -z "${HPUX_CC:-}" ] || cc="CC='$HPUX_CC'"
+          [ -z "${HPUX_CFLAGS:-}" ] || cc="$cc CFLAGS='$HPUX_CFLAGS'"
+          sh self/hpux/ci/guest.sh "cd $job/hpux && $cc sh ci/build-package.sh $job/out && sh ci/test-package.sh $job/out/$PRODUCT-$ver.depot"
+          mkdir -p out
+          sh self/hpux/ci/guest.sh "cat $job/out/$PRODUCT-$ver.depot" > "out/$PRODUCT-$ver.depot"
+          sh self/hpux/ci/guest.sh "rm -rf $job"
+          ls -l out
+
+      - name: Publish to the package registry
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          AUD: ${{ vars.AUD }}
+        run: |
+          set -eu
+          ver=$(cat version.txt)
+          PACKAGES_JWT=$(curl --fail -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$PACKAGES_JWT"
+          export PACKAGES_JWT
+          sh self/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.depot"
+
+      - name: Publish to verfüg.bar
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          APPCAST: "false"
+          PUBLISHER_URL: ${{ secrets.PUBLISHER_URL }}
+          PUBLISHER_AUDIENCE: ${{ vars.PUBLISHER_AUDIENCE }}
+          UPDATES_URL: ${{ vars.UPDATES_URL }}
+        run: |
+          set -eu
+          ver=$(cat version.txt)
+          depot="out/$PRODUCT-$ver.depot"
+          # IRIX's changelog script serves any package: the published changelog with an entry for this build on top.
+          if sh self/irix/ci/changelog.sh "$PACKAGE" "$ver" self >CHANGELOG.md; then
+            CHANGELOG=CHANGELOG.md sh self/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "$depot"
+          else
+            echo "changelog: none for $PACKAGE $ver, the published one stays"
+            sh self/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "$depot"
+          fi
