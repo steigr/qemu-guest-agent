@@ -108,9 +108,22 @@ generic packages as `aix_qemu_guest_agent` (its version and `latest`) and to the
 
 ## What has run
 
-- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan: the self-test's
-  portable checks and the host tests (220 checks), and `tests/stdio.sh` against the host build.
-- **Not yet on AIX.** Nothing AIX-only (`commands/system.c`, `hw.c`, `freeze.c`, `user.c`,
-  `install.c`, the `/dev/ptc` terminal, the port's behaviour) has been compiled or run, and the
-  installp fileset has not been made. Its template's fields are from IBM's `mkinstallp`
-  documentation, not from a run.
+- **On AIX 7.3 TL4 (7300-04-00-2546)**, a guest freshly installed from its DVD by dompteur's `aix73`
+  path (`dompteur run --release aix73 --install --aix-dvd`, on a Mac, QEMU 11.1.2 with the AIX patch,
+  TCG), on 2026-12-18:
+  - built with gcc 13.3 from the AIX Toolbox, 64-bit, without warnings; `make test`: the self-test's
+    172 checks (sessions on a `/dev/ptc` terminal, perfstat, mntctl, the freeze's state) and
+    `tests/stdio.sh`;
+  - a real JFS2 freeze of `/home` (`guest-fsfreeze-freeze-list`): a write to it waited until the
+    thaw and went through then;
+  - `ci/build-package.sh` (mkinstallp from `bos.adt.insttools`) and `ci/test-package.sh`: installed,
+    started by init, removed with nothing left, installed again. The install took over `/dev/vty1`
+    from dompteur's Go agent (its `dompteur` inittab entry removed, the process ended);
+  - dompteur itself against the installed agent on `/dev/vty1`: `dompteur exec`, `exec -i`, `exec -t`
+    (the terminal's size, ^C), `dompteur cp` of 1 MiB both ways (in: 4.7 s, in 2,260 requests,
+    every long one in parts; out: 0.8 s; the same bytes back), and the shutdown dompteur asks for when
+    it stops (`guest-shutdown`: AIX off 67 s later). Idle, the agent uses no CPU.
+- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan.
+- **Not run**: a freeze of `/` and of every filesystem at once, `guest-set-user-password`,
+  `guest-set-time`, and the CI workflow's `package` job, for want of an AIX runner. The workflow's
+  `host` job runs on the first push.

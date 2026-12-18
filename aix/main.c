@@ -41,7 +41,9 @@ static void find_self(const char *argv0)
 
             if (strlen(dir) + strlen(argv0) + 2 > sizeof cand)
                 continue;
-            sprintf(cand, "%s/%s", dir, argv0);
+            strcpy(cand, dir);
+            strcat(cand, "/");
+            strcat(cand, argv0);
             if (stat(cand, &st) == 0 && S_ISREG(st.st_mode)) {
                 strcpy(qga_self_path, cand);
                 break;

@@ -6,7 +6,7 @@
 # whether it is alive, how it is shut down, and for the sshd these steps come in through.
 #
 #   aix/ci/test-package.sh <bff>
-bff=${1:?usage: test-package.sh <bff>}
+bff=${1:?"usage: test-package.sh BFF"}
 fileset=qemu_guest_agent.rte
 bin=/usr/sbin/qemu-guest-agent
 pidfile=/etc/qemu-guest-agent.pid
@@ -14,7 +14,7 @@ log=/tmp/qga-installp.log
 fail() { echo "PACKAGE TEST FAILED: $*"; tail -20 $log 2>/dev/null; exit 1; }
 install() {
     installp -acgXYd "$bff" $fileset > $log 2>&1 || fail "installp -a"
-    lslpp -L $fileset | tail -1
+    lslpp -L $fileset | grep "^ *$fileset "
 }
 remove() { installp -u $fileset > $log 2>&1 || fail "installp -u"; }
 # init starts the entry within a few seconds of `init q`; the agent writes its pid file.

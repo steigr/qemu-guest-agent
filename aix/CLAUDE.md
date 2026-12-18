@@ -24,11 +24,17 @@ On any host, the portable part with ASan and UBSan (what the workflow's `host` j
 make -C aix/tests        # macOS's clang: add CFLAGS='... -Wno-deprecated-declarations' (sprintf)
 ```
 
-There is no AIX runner. An AIX 7.3 to try things on: virtualization/aix's `aix73.qcow2` beside this
-repository, booted with `-snapshot` so that the image is not changed, and with a second `spapr-vty`
-for the agent (`reg=0x30001000`, as dompteur's `internal/machine/pseries.go`). AIX asks on every
-terminal which is the console ("Type a N and press Enter"): answer N on the first. It has no
-compiler until gcc is installed from the AIX Toolbox.
+There is no AIX runner. A guest to try things on is dompteur's own `aix73`, installed from AIX's DVD
+on a Mac (`dompteur run --release aix73 --install --aix-dvd DVD1.iso --aix-accept-licenses
+--network user --k8s-identity=false ...`, with the patched QEMU of virtualization/aix and `-L` for
+SLOF), about 25 minutes to install and 2 more to the agent. `dompteur exec` and `dompteur cp` then
+reach it through its agent (`DOMPTEUR_EXEC_ADDR`). It has headers and make but no compiler:
+gcc13, gcc13-cpp, libgcc13, libstdcplusplus13, gmp, mpfr, libmpc, zlib and libzstd from the AIX
+Toolbox (`rpm -ivh --nodeps`, `/opt/freeware/bin/gcc-13`; link `libgcc_s.a` into
+`/opt/freeware/lib` and `lib64`, which the libgcc package's scripts would have done with a sed it
+lacks), and `bos.adt.insttools` from the DVD's `installp/ppc/bos.adt.other` for mkinstallp.
+Installing the fileset takes `/dev/vty1` from the agent that answers there: a call dompteur had in
+flight then waits out its timeout (some three minutes) before the next one goes through.
 
 ## Architecture
 
@@ -51,6 +57,9 @@ compiler until gcc is installed from the AIX Toolbox.
 - **The freeze must not write.** A write to a frozen JFS2 blocks, and a blocked agent cannot thaw: the
   log is paused (`qga_log_pause`), and commands that touch the disk carry `QGA_BLOCK_FROZEN`. The
   self-test freezes an empty list only, since a real freeze of `/` would hold its own output.
+- **AIX's headers define names the macOS code used for its own**: `STREAM_MAX` (`<sys/limits.h>`)
+  and `NS_PER_SEC` (`<sys/time.h>`); JFS2 is `MNT_J2`, `FSCNTL_*` are in `<j2/j2_cntl.h>`, `SBITS` in
+  `<sys/proc.h>`. AIX's `grep` has no `\|` (use `egrep`), and ksh88 wants `${1:?"..."}` quoted.
 - **AIX's `struct tm` has no `tm_zone` or `tm_gmtoff`**, `st_mode` carries flags of AIX's own above
   the type bits (the stat applet masks them), and there is no `stat(1)`, `TIOCSCTTY` or `/dev/ptmx`
   (`/dev/ptc` and `ptsname()` instead).
@@ -59,6 +68,7 @@ compiler until gcc is installed from the AIX Toolbox.
 
 ## What has run
 
-The host tests, on macOS (clang) and Debian (gcc). Nothing AIX-only has been compiled or run, and
-no fileset has been made: say so rather than implying otherwise, and update `README.md`'s "What has
-run" when that changes.
+On AIX 7.3 TL4 in dompteur's `aix73`: the build, `make test`, a real freeze of `/home`, the fileset
+made, installed, removed and installed again, and dompteur's exec, sessions, cp and shutdown against
+it (`README.md`'s "What has run" has the detail). Not run: a freeze of `/`, the password and time
+commands, and the workflow's package job. Say so rather than implying otherwise.

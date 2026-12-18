@@ -14,7 +14,7 @@
 #
 # CC and CFLAGS are passed to make: gcc from the AIX Toolbox by default (Makefile).
 set -e
-art=${1:?usage: build-package.sh <artifact-dir>}
+art=${1:?"usage: build-package.sh ARTIFACT-DIR"}
 mkdir -p "$art"
 art=$(cd "$art" && pwd)
 cd "$(dirname "$0")/.."

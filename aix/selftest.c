@@ -513,7 +513,6 @@ static void test_hw_freeze(void)
     CHECK(reply_is("{\"execute\":\"guest-fsfreeze-status\"}", "{\"return\":\"thawed\"}\n"));
     CHECK(reply_is("{\"execute\":\"guest-fsfreeze-freeze-list\",\"arguments\":{\"mountpoints\":[]}}",
                    "{\"return\":0}\n"));
-    json_free(keep);
     CHECK(reply_is("{\"execute\":\"guest-fsfreeze-status\"}", "{\"return\":\"frozen\"}\n"));
     CHECK(reply_is("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/true\"}}",
                    "{\"error\":{\"class\":\"GenericError\",\"desc\":\"Command guest-exec has been disabled: "

@@ -8,6 +8,7 @@
 
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/proc.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -30,7 +31,7 @@
 #include <unistd.h>
 #include <utmpx.h>
 
-#define NS_PER_SEC 1000000000LL
+#define QGA_NS_PER_SEC 1000000000LL
 
 static int cmd_host_name(const json *args, json **ret, char *err, size_t errlen)
 {
@@ -54,7 +55,7 @@ static int cmd_get_time(const json *args, json **ret, char *err, size_t errlen)
     (void)args;
     if (gettimeofday(&tv, NULL) < 0)
         return qga_seterr(err, errlen, "gettimeofday failed: %s", strerror(errno));
-    *ret = json_int((qga_i64)tv.tv_sec * NS_PER_SEC + (qga_i64)tv.tv_usec * 1000);
+    *ret = json_int((qga_i64)tv.tv_sec * QGA_NS_PER_SEC + (qga_i64)tv.tv_usec * 1000);
     return 0;
 }
 
@@ -68,8 +69,8 @@ static int cmd_set_time(const json *args, json **ret, char *err, size_t errlen)
         return qga_seterr(err, errlen, "setting the time from the hardware clock is not supported");
     if (qga_need_int(args, "time", &ns, err, errlen))
         return 1;
-    tv.tv_sec = (time_t)(ns / NS_PER_SEC);
-    tv.tv_usec = (long)((ns % NS_PER_SEC) / 1000);
+    tv.tv_sec = (time_t)(ns / QGA_NS_PER_SEC);
+    tv.tv_usec = (long)((ns % QGA_NS_PER_SEC) / 1000);
     if (settimeofday(&tv, NULL) < 0)
         return qga_seterr(err, errlen, "settimeofday failed: %s", strerror(errno));
     return 0;
@@ -228,7 +229,7 @@ const char *qga_vmount_str(struct vmount *vm, int which)
 static const char *fs_type_name(int gfstype)
 {
     switch (gfstype) {
-    case MNT_JFS2: return "jfs2";
+    case MNT_J2: return "jfs2";
     case MNT_JFS: return "jfs";
     case MNT_NFS: return "nfs";
     case MNT_NFS3: return "nfs3";

@@ -9,7 +9,7 @@
 #include "../core/dispatch.h"
 
 #include <sys/types.h>
-#include <sys/fscntl.h>
+#include <j2/j2_cntl.h>
 #include <sys/vfs.h>
 #include <sys/vmount.h>
 #include <sys/wait.h>
@@ -99,7 +99,7 @@ static int do_freeze(const json *list, json **ret, char *err, size_t errlen)
             const char *mnt = qga_vmount_str(vm, VMT_STUB);
             int is_root = strcmp(mnt, "/") == 0;
 
-            if (vm->vmt_gfstype != MNT_JFS2 || (vm->vmt_flags & (MNT_READONLY | MNT_REMOTE)) ||
+            if (vm->vmt_gfstype != MNT_J2 || (vm->vmt_flags & (MNT_READONLY | MNT_REMOTE)) ||
                 !selected(list, mnt) || is_root != pass)
                 continue;
             if (nfrozen == MAX_FROZEN ||

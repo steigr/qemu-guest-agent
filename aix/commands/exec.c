@@ -34,7 +34,7 @@
  * commands abandoned unfinished before timer polls are refused) was sized against. */
 #define MAX_PROCS 64
 #define CAPTURE_MAX (1024 * 1024)   /* per stream; excess is discarded and flagged */
-#define STREAM_MAX (256 * 1024)     /* a session's unread output per stream: past it, none is read */
+#define SESSION_MAX (256 * 1024)     /* a session's unread output per stream: past it, none is read */
 #define READ_MAX (48 * 1024)        /* guest-exec-read's default answer, 64 KiB as base64 */
 #define INPUT_MAX (256 * 1024)      /* a session's unwritten stdin: past it, guest-exec-input refuses */
 #define SESSION_ORPHAN 120          /* seconds without a read before a session is hung up */
@@ -102,7 +102,7 @@ static void drain(int *fd, sbuf *b, int *trunc, int stream, size_t *off)
             size_t room;
 
             compact(b, off);
-            room = unread(b, *off) < STREAM_MAX ? STREAM_MAX - unread(b, *off) : 0;
+            room = unread(b, *off) < SESSION_MAX ? SESSION_MAX - unread(b, *off) : 0;
             if (room == 0)
                 return;             /* held back: the child waits for the host to read */
             n = read(*fd, buf, room < sizeof buf ? room : sizeof buf);
@@ -242,11 +242,11 @@ static void poll_fill(fd_set *r, fd_set *w, int *maxfd)
 
         if (!p->used || (p->reaped && !p->stream))
             continue;
-        if (p->out_fd >= 0 && (!p->stream || unread(&p->out, p->out_off) < STREAM_MAX)) {
+        if (p->out_fd >= 0 && (!p->stream || unread(&p->out, p->out_off) < SESSION_MAX)) {
             FD_SET(p->out_fd, r);
             if (p->out_fd > *maxfd) *maxfd = p->out_fd;
         }
-        if (p->err_fd >= 0 && (!p->stream || unread(&p->err, p->err_off) < STREAM_MAX)) {
+        if (p->err_fd >= 0 && (!p->stream || unread(&p->err, p->err_off) < SESSION_MAX)) {
             FD_SET(p->err_fd, r);
             if (p->err_fd > *maxfd) *maxfd = p->err_fd;
         }
