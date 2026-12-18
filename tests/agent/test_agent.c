@@ -1027,6 +1027,20 @@ extern int guest_interfaces_fail;
 
 /* -------- guest-network-get-listeners (IRIX), from a netstat that prints IRIX's table -------- */
 
+/* Writes text to path, mode 0755: 0, or -1. */
+static int
+write_script(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "w");
+
+    if (!fp)
+        return -1;
+    fputs(text, fp);
+    if (fclose(fp) != 0)
+        return -1;
+    return chmod(path, 0755);
+}
+
 static void
 test_listeners_host(void)
 {
@@ -1041,25 +1055,17 @@ test_listeners_host(void)
         "udp        0      0  127.0.0.1.1033         10.0.0.1.53           \n"
         "udp        0      0  nonsense                *.*\n"
         "tcp        0      0  *.99999                *.*                    LISTEN\n";
-    char script[300], fake[300], failing[300], missing[300];
-    FILE *fp;
+    char script[300], fake[300], failing[300], missing[300], text[400];
     json *keep, *r, *l;
 
     snprintf(script, sizeof script, "%s/table", tmpdir);
     snprintf(fake, sizeof fake, "%s/netstat", tmpdir);
     snprintf(failing, sizeof failing, "%s/netstat-fails", tmpdir);
     snprintf(missing, sizeof missing, "%s/no-netstat", tmpdir);
-    fp = fopen(script, "w");
-    fputs(table, fp);
-    fclose(fp);
-    fp = fopen(fake, "w");
-    fprintf(fp, "#!/bin/sh\n[ \"$*\" = \"-an -f inet\" ] || exit 2\nexec cat '%s'\n", script);
-    fclose(fp);
-    chmod(fake, 0755);
-    fp = fopen(failing, "w");
-    fputs("#!/bin/sh\necho broken\nexit 1\n", fp);
-    fclose(fp);
-    chmod(failing, 0755);
+    snprintf(text, sizeof text, "#!/bin/sh\n[ \"$*\" = \"-an -f inet\" ] || exit 2\nexec cat '%s'\n", script);
+    CHECK(write_script(script, table) == 0);
+    CHECK(write_script(fake, text) == 0);
+    CHECK(write_script(failing, "#!/bin/sh\necho broken\nexit 1\n") == 0);
 
     qga_listeners_netstat = fake;
     r = call_waiting("{\"execute\":\"guest-network-get-listeners\",\"id\":\"L\"}", &keep);
@@ -1101,9 +1107,7 @@ test_listeners_host(void)
     json_free(keep);
 
     /* A netstat that does not end is killed, and the request fails. */
-    fp = fopen(failing, "w");
-    fputs("#!/bin/sh\nexec sleep 30\n", fp);
-    fclose(fp);
+    CHECK(write_script(failing, "#!/bin/sh\nexec sleep 30\n") == 0);
     qga_listeners_netstat = failing;
     qga_listeners_timeout = 1;
     CHECK(call_waiting("{\"execute\":\"guest-network-get-listeners\"}", &keep) == NULL);
