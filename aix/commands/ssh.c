@@ -90,7 +90,8 @@ static int write_keys(const char *dir, const char *path, const lines *l, struct 
     size_t k;
 
     mkdir(dir, 0700);
-    chown(dir, pw->pw_uid, pw->pw_gid);
+    if (chown(dir, pw->pw_uid, pw->pw_gid) != 0)
+        qga_log("ssh: cannot give %s to %s", dir, pw->pw_name);
     sprintf(tmp, "%.1000s.tmp.%d", path, (int)getpid());
     fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0)

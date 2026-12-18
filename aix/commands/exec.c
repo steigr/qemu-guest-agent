@@ -394,8 +394,8 @@ static void session_env(void)
             setenv("LOGNAME", pw->pw_name, 1);
         if (!getenv("SHELL") && pw->pw_shell && pw->pw_shell[0])
             setenv("SHELL", pw->pw_shell, 1);
-        if (pw->pw_dir)
-            chdir(pw->pw_dir);
+        if (pw->pw_dir && chdir(pw->pw_dir) != 0)
+            qga_log("session: cannot change to %s", pw->pw_dir);
     }
     if (!getenv("PATH"))
         setenv("PATH", "/usr/bin:/etc:/usr/sbin:/usr/ucb:/sbin:/usr/local/bin:/opt/freeware/bin", 1);
@@ -522,7 +522,8 @@ static int cmd_exec(const json *args, json **ret, char *err, size_t errlen)
             s = open(slave, O_RDWR);
             if (s < 0) {
                 sprintf(ebuf, "%d", errno);
-                write(st_p[1], ebuf, strlen(ebuf));
+                if (write(st_p[1], ebuf, strlen(ebuf)) < 0)
+                    _exit(127);
                 _exit(127);
             }
 #ifdef TIOCSCTTY
@@ -559,7 +560,8 @@ static int cmd_exec(const json *args, json **ret, char *err, size_t errlen)
             session_env();
         execvp(path, argv);
         sprintf(ebuf, "%d", errno);
-        write(st_p[1], ebuf, strlen(ebuf));
+        if (write(st_p[1], ebuf, strlen(ebuf)) < 0)
+            _exit(127);
         _exit(127);
     }
 
