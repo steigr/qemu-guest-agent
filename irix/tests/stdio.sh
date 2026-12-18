@@ -2,7 +2,7 @@
 # End-to-end framing test over stdin/stdout (--tty -). IRIX /bin/sh is Bourne: no $(...).
 agent=${1:-./qemu-guest-agent}
 tmp=${TMPDIR:-/tmp}/qemu-guest-agent-stdio.$$
-trap 'rm -f $tmp.got $tmp.want $tmp.file' 0
+trap 'rm -f $tmp.got $tmp.want $tmp.file $tmp.fifo $tmp.req' 0
 
 # Partial garbage, then 0xFF resync, then a real request: only the request is answered.
 printf '{"execute":"guest-p\377{"execute":"guest-sync-delimited","arguments":{"id":42}}\n{"execute":"guest-ping"}\n' \
@@ -26,3 +26,29 @@ set -- $gnu; [ "$1" = 5 ] && [ "$2" = 81a4 ] || { echo "FAIL stat -c output: $gn
 if "$agent" --applet stat -f "%z" $tmp.missing 2>/dev/null; then echo "FAIL stat missing"; exit 1; fi
 rm -f $f
 echo "stat applet ok"
+
+# A log that does not drain does not hold the agent: a FIFO that a process holds open and never
+# reads, and enough --verbose traffic to fill its buffer several times over. With a blocking log the
+# agent stopped answering at the first full buffer; it must answer every request.
+# The holder outlasts the wait below: a blocked agent goes on once nothing holds the FIFO.
+mkfifo $tmp.fifo || { echo "FAIL mkfifo"; exit 1; }
+sleep 600 3<>$tmp.fifo >/dev/null 2>&1 &
+holder=$!
+echo '{"execute":"guest-ping"}' > $tmp.req
+for k in 1 2 3 4 5 6 7 8 9 10 11; do
+    cat $tmp.req $tmp.req > $tmp.want
+    mv $tmp.want $tmp.req
+done
+sleep 1
+"$agent" --tty - --verbose --log $tmp.fifo < $tmp.req > $tmp.got 2>/dev/null &
+agentpid=$!
+k=0
+while [ $k -lt 60 ] && [ "`grep -c return $tmp.got`" -lt 2048 ]; do sleep 1; k=`expr $k + 1`; done
+got=`grep -c return $tmp.got`
+kill $agentpid $holder 2>/dev/null
+wait 2>/dev/null
+if [ "$got" -ne 2048 ]; then
+    echo "FAIL undrained log: $got of 2048 answered"
+    exit 1
+fi
+echo "undrained log ok"

@@ -247,6 +247,104 @@ def test_file_exec(h):
     check("file: an open that fails says so", "No such file" in reply.get("error", {}).get("desc", ""), str(reply))
 
 
+def session_read(h, pid, want=None, timeout=30):
+    """guest-exec-read until the output holds want (None: until the command exits).
+    Returns (output, exit code or 128 + signal, or None while it runs)."""
+    out = b""
+    end = time.time() + timeout
+    while time.time() < end:
+        r = h.ret("guest-exec-read", pid=pid)
+        out += base64.b64decode(r.get("out-data", "")) + base64.b64decode(r.get("err-data", ""))
+        if r["exited"]:
+            return out, r["exitcode"] if "exitcode" in r else 128 + r["signal"]
+        if want is not None and want in out:
+            return out, None
+        time.sleep(0.1)
+    return out, None
+
+
+def test_session(h):
+    """Sessions (dompteur exec -i/-t): a command on a terminal, read and fed as it runs."""
+    names = {c["name"] for c in h.ret("guest-info")["supported_commands"]}
+    check("session: guest-info lists its commands",
+          {"guest-exec-read", "guest-exec-input", "guest-exec-resize", "guest-exec-signal"} <= names)
+
+    pid = h.ret("guest-exec", path="/bin/sh", arg=["-c", "[ -t 0 ] && echo isatty; stty -a | sed -n 2p; "
+                "stty -a | sed -n 1p; read x; echo got:$x; exit 5"], tty=True, stdin=True, rows=30, cols=100)["pid"]
+    out, _ = session_read(h, pid, b"30 rows; 100 columns")
+    check("session: a terminal of the size asked for", b"isatty" in out and b"30 rows; 100 columns" in out, repr(out))
+    check("session: ^C and ^Z, as a host's terminal has them", b"intr = ^C" in out and b"susp = ^Z" in out, repr(out))
+    h.ret("guest-exec-input", pid=pid, **{"input-data": base64.b64encode(b"h\xc3\xa9llo\n").decode()})
+    more, code = session_read(h, pid)
+    out += more
+    check("session: typed input echoed and read, eight bits", b"h\xc3\xa9llo\r\n" in out and b"got:h\xc3\xa9llo" in out
+          and code == 5, f"{code} {out!r}")
+
+    pid = h.ret("guest-exec", path="/bin/sh", arg=["-c", "echo ready; exec sleep 30"], tty=True, stdin=True)["pid"]
+    session_read(h, pid, b"ready")
+    h.ret("guest-exec-input", pid=pid, **{"input-data": base64.b64encode(b"\x03").decode()})
+    _, code = session_read(h, pid)
+    check("session: ^C interrupts", code == 128 + 2, str(code))
+
+    pid = h.ret("guest-exec", path="/bin/sh", arg=["-c", "trap 'stty -a | sed -n 1p; exit 0' WINCH; echo ready; "
+                "while :; do sleep 1; done"], tty=True, rows=24, cols=80)["pid"]
+    session_read(h, pid, b"ready")
+    h.ret("guest-exec-resize", pid=pid, rows=40, cols=132)
+    out, code = session_read(h, pid)
+    check("session: a resize is heard", b"40 rows; 132 columns" in out and code == 0, f"{code} {out!r}")
+
+    pid = h.ret("guest-exec", path="/bin/sh", arg=["-c", "cat; echo err >&2"], stdin=True)["pid"]
+    h.ret("guest-exec-input", pid=pid, **{"input-data": base64.b64encode(b"abc").decode()})
+    r = h.ret("guest-exec-input", pid=pid, eof=True, **{"input-data": base64.b64encode(b"def").decode()})
+    out = err = b""
+    end = time.time() + 30
+    while time.time() < end:
+        r = h.ret("guest-exec-read", pid=pid)
+        out += base64.b64decode(r["out-data"])
+        err += base64.b64decode(r["err-data"])
+        if r["exited"]:
+            break
+        time.sleep(0.1)
+    check("session: stdin to its end, stdout and stderr apart",
+          (out, err, r.get("exitcode")) == (b"abcdef", b"err\n", 0), f"{out!r} {err!r} {r}")
+    check("session: forgotten once read to the end", "error" in h.call("guest-exec-read", pid=pid))
+
+    pid = h.ret("guest-exec", path="/bin/sleep", arg=["30"], stream=True)["pid"]
+    h.ret("guest-exec-signal", pid=pid, signal=15)
+    _, code = session_read(h, pid)
+    check("session: a signal reaches it", code == 128 + 15, str(code))
+
+    # 2 MiB, more than the 256 KiB held back: nothing is lost while the host reads slowly.
+    pid = h.ret("guest-exec", path="/bin/sh", arg=["-c", "dd if=/dev/zero bs=65536 count=32 2>/dev/null"],
+                stream=True)["pid"]
+    time.sleep(3)
+    t = time.time()
+    out, code = session_read(h, pid, timeout=120)
+    check(f"session: 2 MiB held back and read ({time.time() - t:.1f} s)", len(out) == 2 * 1024 * 1024 and code == 0,
+          f"{len(out)} {code}")
+    check("session: not a session", "not a session" in h.call("guest-exec-read", pid=h.ret(
+        "guest-exec", path="/bin/true")["pid"])["error"]["desc"])
+
+
+def test_listeners(h):
+    """guest-network-get-listeners: netstat's table, answered later, in order with what follows."""
+    t = time.time()
+    r = h.ret("guest-network-get-listeners")
+    took = time.time() - t
+    tcp = {(l["address"], l["port"]) for l in r["listeners"] if l["protocol"] == "tcp"}
+    check(f"listeners: telnet's port among them ({took:.1f} s)", ("*", 23) in tcp, str(r["listeners"])[:300])
+    check("listeners: every one IPv4, TCP or UDP", all(l["family"] == "ipv4" and l["protocol"] in ("tcp", "udp")
+                                                        for l in r["listeners"]))
+    check("listeners: the interfaces beside them", any(i.get("name") == "lo0" for i in r["interfaces"]),
+          str(r["interfaces"])[:300])
+    # Sent together: the ping waits for netstat, and the replies keep the requests' order.
+    h.send(b'{"execute":"guest-network-get-listeners","id":1}\n{"execute":"guest-ping","id":2}\n')
+    first, second = json.loads(h.line()), json.loads(h.line())
+    check("listeners: the request after it is answered after it",
+          first.get("id") == 1 and "listeners" in first.get("return", {}) and second == {"return": {}, "id": 2},
+          f"{first} {second}")
+
+
 def test_user(h):
     guest("sed -e /^qgatest:/d /etc/passwd > /tmp/p && cp /tmp/p /etc/passwd",
           f"echo '{USER}:*:1999:20:qga test:/usr/tmp/{USER}:/bin/sh' >> /etc/passwd",
@@ -293,6 +391,7 @@ def test_freeze(h):
     check("freeze: counts the root filesystem", n >= 1, str(n))
     check("freeze: status", h.ret("guest-fsfreeze-status") == "frozen")
     check("freeze: exec refused", "disabled" in h.call("guest-exec", path="/bin/true")["error"]["desc"])
+    check("freeze: session input refused", "disabled" in h.call("guest-exec-input", pid=1)["error"]["desc"])
     check("freeze: ping still answers", h.call("guest-ping") == {"return": {}})
     check("freeze: a second one fails", "error" in h.call("guest-fsfreeze-freeze"))
     check("freeze: thaw", h.ret("guest-fsfreeze-thaw") == n)
@@ -460,6 +559,8 @@ def main():
         test_system(h)
         test_hw(h)
         test_file_exec(h)
+        test_session(h)
+        test_listeners(h)
         test_user(h)
         test_freeze(h)
         h.close()

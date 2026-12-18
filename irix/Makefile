@@ -16,8 +16,8 @@ CC = cc
 OBJDIR = /tmp/qemu-guest-agent.obj
 BIN    = $(OBJDIR)/qemu-guest-agent
 CFLAGS = -n32 -mips3 -O2 -fullwarn -woff 1209
-HDRS   = install.h selftest.h core/util.h core/json.h core/base64.h core/dispatch.h transport/tty.h transport/serve.h transport/logstream.h
-OBJS   = $(OBJDIR)/main.o $(OBJDIR)/selftest.o $(OBJDIR)/install.o $(OBJDIR)/util.o $(OBJDIR)/json.o $(OBJDIR)/base64.o $(OBJDIR)/dispatch.o $(OBJDIR)/protocol.o $(OBJDIR)/file.o $(OBJDIR)/exec.o $(OBJDIR)/system.o $(OBJDIR)/hw.o $(OBJDIR)/freeze.o $(OBJDIR)/ssh.o $(OBJDIR)/user.o $(OBJDIR)/stat.o $(OBJDIR)/tty.o $(OBJDIR)/serve.o $(OBJDIR)/logstream.o
+HDRS   = install.h selftest.h core/util.h core/json.h core/base64.h core/dispatch.h transport/tty.h transport/serve.h transport/logstream.h commands/pty.h
+OBJS   = $(OBJDIR)/main.o $(OBJDIR)/selftest.o $(OBJDIR)/install.o $(OBJDIR)/util.o $(OBJDIR)/json.o $(OBJDIR)/base64.o $(OBJDIR)/dispatch.o $(OBJDIR)/protocol.o $(OBJDIR)/file.o $(OBJDIR)/exec.o $(OBJDIR)/pty.o $(OBJDIR)/listeners.o $(OBJDIR)/system.o $(OBJDIR)/hw.o $(OBJDIR)/freeze.o $(OBJDIR)/ssh.o $(OBJDIR)/user.o $(OBJDIR)/stat.o $(OBJDIR)/tty.o $(OBJDIR)/serve.o $(OBJDIR)/logstream.o
 
 all: $(BIN)
 
@@ -59,6 +59,12 @@ $(OBJDIR)/file.o: commands/file.c
 
 $(OBJDIR)/exec.o: commands/exec.c
 	$(CC) $(CFLAGS) -c -o $(OBJDIR)/exec.o commands/exec.c
+
+$(OBJDIR)/pty.o: commands/pty.c
+	$(CC) $(CFLAGS) -c -o $(OBJDIR)/pty.o commands/pty.c
+
+$(OBJDIR)/listeners.o: commands/listeners.c
+	$(CC) $(CFLAGS) -c -o $(OBJDIR)/listeners.o commands/listeners.c
 
 $(OBJDIR)/system.o: commands/system.c
 	$(CC) $(CFLAGS) -c -o $(OBJDIR)/system.o commands/system.c

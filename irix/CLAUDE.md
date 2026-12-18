@@ -26,7 +26,7 @@ tests/iris/run_tests.py "$WORK" --shutdown                                  # en
 
 `tests/iris/bench.py "$WORK"` measures throughput against the installed agent (`--only ping,files,capture,first,cpu,raw` to pick parts); `README.md` has the results. It takes about 10 minutes, and host load moves the figures.
 
-`run_tests.py --close-only` runs just the tests of a host that sends and hangs up at once. Otherwise it has no way to run a single test: call its `test_*` functions, or send requests by hand to `$WORK/agent.sock`. It stops an installed agent and does not restart it, so run `/etc/init.d/qemu-guest-agent start` afterwards. Two `request ... failed` lines in `--self-test` are expected: they are negative tests.
+`run_tests.py --close-only` runs just the tests of a host that sends and hangs up at once. Otherwise it has no way to run a single test: call its `test_*` functions, or send requests by hand to `$WORK/agent.sock`. It stops an installed agent and does not restart it, so run `/etc/init.d/qemu-guest-agent start` afterwards. Seven `request ... failed` lines in `--self-test` are expected: they are negative tests.
 
 A change to how the agent waits on the port needs a run on both `VIRTIO_SLOT=exp0` and `exp1`, which reach `select()` by different paths (interrupt and poll timer).
 
@@ -39,11 +39,13 @@ Writes go to `irix65.raw.overlay` beside the instance's image, never to the imag
 - `core/`: JSON, base64, the command table, and `qga_handle`, which turns a request line into a reply. Portable.
 - `commands/`: one file per command family, each with a `qga_*_register()`. `system.c`, `hw.c`, `freeze.c` and `user.c` are where IRIX lives; the others are plain POSIX.
 - `transport/serve.c`: the one loop. It frames requests by line and `0xFF`, and `select()`s on the port and on the children of `guest-exec` (`qga_poller`), so requests never wait on a child's pipes. The log stream is served from the same loop.
+- `commands/exec.c` is the Mac OS X agent's (0.4.2) with the stat applet and the pseudo-terminal changed: sessions (`stream`, `stdin`, `tty`, `guest-exec-read/-input/-resize/-signal`). Keep it close to `../macos/commands/exec.c` so changes port both ways. `commands/pty.c` is the system's part: `_getpty` and the terminal's modes. The HP-UX and AIX agents may take both.
+- A command that waits on a child returns `QGA_LATER` and answers with `qga_answer()` from its poller (`core/dispatch.c`); `serve.c` holds the requests that come meanwhile and feeds them after the answer. `guest-network-get-listeners` (`commands/listeners.c`, netstat) is the one that does.
 - `install.c`: `--daemon`, `--install`, and the rc script as a string.
 
-A command runs to completion inside the loop, so one that blocks stops the agent answering. Anything slow has to go through a poller, as `guest-exec` does.
+A command runs to completion inside the loop, so one that blocks stops the agent answering. Anything slow has to go through a poller, as `guest-exec` does, or answer later, as `guest-network-get-listeners` does.
 
-Differences from the blueprint that are on purpose: no vsock (IRIX has no driver for it), no UART polling (that was for a Tiger bug), and an inst package rather than the blueprint's. `ci/build-package.sh` lists the package's files again in its idb, so a file added to `--install` has to go there too.
+Differences from the blueprint that are on purpose: no vsock (IRIX has no driver for it), no UART polling (that was for a Tiger bug), no netstat applet, and an inst package rather than the blueprint's. `README.md`'s "Not ported from the Mac OS X agent" lists them with the reasons; keep it current when porting from `../macos`. `ci/build-package.sh` lists the package's files again in its idb, so a file added to `--install` has to go there too.
 
 ## Non-obvious constraints
 
@@ -53,6 +55,8 @@ Differences from the blueprint that are on purpose: no vsock (IRIX has no driver
 - **IRIX's tools are old.** `/bin/sh` is Bourne, with no `$(...)`. `grep` has no `\|` or `-A`/`-B` (use `egrep`), and there is no `sed -i` or bash.
 - **`tools/irix-sh.py` hangs or garbles a command line over 256 characters** (IRIX's tty limit). Push a script with its `push` action and run that. Its `wait` returns before rc2 finishes.
 - **`/tmp` is emptied at boot**, so the build goes with it. **`/share` mounts late** after boot and is `noexec` for practical purposes, which is why objects go to `/tmp`: `mount /share` if it is empty.
+- **IRIX 6.5's libc has no `setenv`**: `qga_setenv` (`core/util.c`) is `putenv` of a string of its own. `signal()` returns `void (*)()`, so the self-test casts what it keeps.
+- **A new pty has System V's modes** (`intr` DEL, no `susp`, `istrip`): `qga_pty_modes` sets what a host's terminal sends. IRIX's `stty` has no `size`; `stty -a`'s first line says `N rows; M columns`.
 - **`smake` runs jobs in parallel and outlives a closed pipe.** `smake | head` leaves compilers running, and a second build then links half-written objects (`ld32: file is empty`). Send build output to a file.
 
 ## What has run
