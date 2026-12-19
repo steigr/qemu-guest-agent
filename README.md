@@ -10,6 +10,7 @@ drivers are in [virtio-drivers](https://git.stei.gr/virtualization/virtio-driver
 
 | Agent | Platform | Channel | Version | Package |
 | --- | --- | --- | --- | --- |
+| [aix](aix) | AIX 7.3 on POWER (pseries) | the second virtual terminal, `/dev/vty1` (serial only) | 0.1.0 | `aix_qemu_guest_agent` (installp fileset `qemu_guest_agent.rte`) |
 | [irix](irix) | IRIX 6.5 | virtio-serial ([virtio_serial](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/irix/virtio_serial)) | 0.2.0 | `irix_qemu_guest_agent` (inst product `qemu_guest_agent`) |
 | [macos](macos) | Mac OS X 10.0 to 10.5 PowerPC, 10.4 to 10.15 Intel | virtio console or pci-serial, and vsock ([virtio_vsock](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/macos/virtio_vsock)) | 0.4.2 | `macos_qemu_guest_agent` |
 
@@ -18,6 +19,8 @@ The version is `QGA_VERSION` in each agent's `core/dispatch.h`.
 ## Layout
 
 ```
+aix/                 sources, Makefile, tests, README.md, CLAUDE.md; aix/tests/ its host tests
+aix/ci/              builds the installp fileset and installs, removes and installs it again, on AIX
 irix/                sources, Makefile (smake), tests, README.md, CLAUDE.md (the end-to-end suite)
 irix/ci/             builds, installs and describes the inst package in the IRIX guest
 macos/               sources, Makefile, build-intel.sh (the Intel binary), tests, README.md
@@ -67,6 +70,8 @@ Actions variables and secrets:
 | `GUEST_SSH` | variable | macos | `user@host` the runner reaches the PowerPC guest as |
 | `SHARE_DIR` | variable | macos | the share on the runner |
 | `GUEST_SHARE` | variable | macos | the same share in the guest |
+| `AIX_RUNNER` | variable | aix | the label of the runner that reaches an AIX guest; unset (as now): the AIX workflow builds no package |
+| `AIX_GUEST_SSH` | variable | aix | `user@host` that runner reaches the AIX guest as (root: installp) |
 | `MACOS_GUEST_PASSWORD` | variable (the organisation's) | macos | the guest account's password, for `sudo` (mkbom runs as root); the scripts read it as `GUEST_PASSWORD` |
 
 The scripts take the same names from the environment and stop when one is missing, rather than
