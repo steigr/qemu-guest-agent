@@ -1,13 +1,13 @@
 # hpux/qemu-guest-agent: on the hpux runner, the HP-UX 11i v3 guest builds and self-tests the agent, makes its SD-UX
 # depot with swpackage, installs it with swinstall, checks the installed agent, removes it with swremove and installs
-# it again, for good. The runner then publishes the depot twice: as the generic package hpux_qemu_guest_agent of
+# it again, for good. The depot is then published twice: as the generic package hpux_qemu_guest_agent of
 # this organisation (under its version), and to the verfuegbar publisher. Both authenticate with the job's ID token,
 # so no token is configured: the registry through the Authorized Integration whose audience is the repository
 # variable AUD (write:package), the publisher through its policy for this repository and workflow.
 #
-# THERE IS NO HP-UX RUNNER YET. So this workflow runs only when dispatched, not on a push: a push would queue a job
-# that no runner takes. Once a runner with the label hpux exists, add the push trigger the IRIX workflow has
-# (paths hpux/**, ci/**, this file). It has never run.
+# The hpux runner is a host runner on a Mac (qga-guests-mac), with virtualization/hpux's VM on its own overlay. The
+# publisher is reachable only inside the cluster, so the verfuegbar job, on a cluster runner, takes the depot from the
+# registry and publishes it. While the Mac is away, a push's job waits for it.
 #
 # The runner is a host runner with ssh to an HP-UX guest (dompteur's hpux1131, or virtualization/hpux's VM); HP-UX
 # has no share, so the checkout goes in and the depot comes out through ssh. The guest needs a C compiler:
@@ -32,6 +32,9 @@ on:
         description: "Runner label: hpux = any HP-UX runner, or the label of one machine"
         required: false
         default: hpux
+  push:
+    branches: [main]
+    paths: ["hpux/**", "ci/**", ".forgejo/workflows/hpux-qemu_guest_agent.yml"]
 
 enable-openid-connect: true
 
@@ -55,16 +58,14 @@ jobs:
       HPUX_CFLAGS: ${{ vars.HPUX_CFLAGS }}
     steps:
       - name: Fetch this repository
-        env:
-          TOKEN: ${{ github.token }}
         run: |
           set -eu
           rm -rf self out
-          # A header, so the job's token stays out of .git/config.
-          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c "http.extraHeader=Authorization: Basic $auth" \
-            clone --quiet "${{ github.server_url }}/${{ github.repository }}.git" self
-          git -C self checkout --quiet "${{ github.sha }}"
+          # A header, so the job's token stays out of .git/config. Bearer and forgejo.token, as the AIX
+          # workflow has them: on the Mac's host runner, Basic with github.token was refused.
+          git -c http.extraHeader="Authorization: bearer ${{ forgejo.token }}" \
+            clone --quiet "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" self
+          git -C self checkout --quiet "${{ forgejo.sha }}"
 
       - name: Work out the version
         run: |
@@ -112,21 +113,39 @@ jobs:
           export PACKAGES_JWT
           sh self/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.depot"
 
+  # The publisher is reachable only inside the cluster (secrets.PUBLISHER_URL), and the HP-UX runner
+  # may be outside it (a Mac), so a cluster runner takes the depot from the registry and publishes it.
+  verfuegbar:
+    needs: package
+    if: ${{ forgejo.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Publish to verfüg.bar
-        if: ${{ github.ref == 'refs/heads/main' }}
         env:
           APPCAST: "false"
+          AUD: ${{ vars.AUD }}
           PUBLISHER_URL: ${{ secrets.PUBLISHER_URL }}
           PUBLISHER_AUDIENCE: ${{ vars.PUBLISHER_AUDIENCE }}
           UPDATES_URL: ${{ vars.UPDATES_URL }}
         run: |
           set -eu
-          ver=$(cat version.txt)
-          depot="out/$PRODUCT-$ver.depot"
+          command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq; }
+          ver=$(sed -n 's/.*QGA_VERSION "\(.*\)".*/\1/p' hpux/core/dispatch.h)
+          f="$PRODUCT-$ver.depot"
+          PACKAGES_JWT=$(curl --fail -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$PACKAGES_JWT"
+          mkdir -p out
+          curl --fail -sS -H "Authorization: bearer $PACKAGES_JWT" -o "out/$f" \
+            "${{ forgejo.server_url }}/api/packages/${GITHUB_REPOSITORY%%/*}/generic/$PACKAGE/$ver/$f"
           # IRIX's changelog script serves any package: the published changelog with an entry for this build on top.
-          if sh self/irix/ci/changelog.sh "$PACKAGE" "$ver" self >CHANGELOG.md; then
-            CHANGELOG=CHANGELOG.md sh self/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "$depot"
+          if sh irix/ci/changelog.sh "$PACKAGE" "$ver" . >CHANGELOG.md; then
+            CHANGELOG=CHANGELOG.md sh ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "out/$f"
           else
             echo "changelog: none for $PACKAGE $ver, the published one stays"
-            sh self/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "$depot"
+            sh ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "out/$f"
           fi
