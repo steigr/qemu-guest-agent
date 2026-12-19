@@ -8,20 +8,27 @@ It is a port of [the Mac OS X agent](../macos).
 ## Status
 
 Runs on Indigo2 IMPACT (IP28) under IRIS, on GIO slots `exp0` (interrupts) and
-`exp1` (polled): 121 self-test checks and the end-to-end suite pass, and the
-installed agent comes up by itself after a cold boot and after a reboot. On a Tezro
+`exp1` (polled): 195 self-test checks and the 77 checks of the end-to-end suite pass (0.2.0,
+2026-12-18, on both slots), and the installed agent comes up by itself after a cold boot and after a
+reboot. On a Tezro
 (IP53, IRIX 6.5.30) it serves `guest-exec`, the file commands and `guest-shutdown`
 (dompteur, 2026-12-16). The binary is n32 `-mips3`, which every 6.5 machine can
 execute.
+
+Since 0.2.0 it has the Mac OS X agent's commands as of its 0.4.2, over virtio-serial: sessions
+(`dompteur exec -i/-t`) and `guest-network-get-listeners`. What of that agent is not here, and why, is
+under "Not ported from the Mac OS X agent".
 
 Commands:
 
 - protocol: `guest-ping`, `guest-sync`, `guest-sync-id`, `guest-sync-delimited`, `guest-info`
 - file: `guest-file-open/close/read/write/seek/flush`
-- exec: `guest-exec`, `guest-exec-status`
+- exec: `guest-exec`, `guest-exec-status`; sessions (since 0.2.0, see "Sessions"): `guest-exec` with
+  `stream`, `stdin` or `tty`, and `guest-exec-read`, `-input`, `-resize`, `-signal`
 - system: `guest-get-host-name`/`-hostname`, `guest-get-time`, `guest-set-time`,
   `guest-get-timezone`, `guest-get-load`, `guest-get-osinfo`, `guest-get-vcpus`,
-  `guest-get-fsinfo`, `guest-get-users`, `guest-network-get-interfaces`, `guest-shutdown`
+  `guest-get-fsinfo`, `guest-get-users`, `guest-network-get-interfaces`,
+  `guest-network-get-listeners` (since 0.2.0, see below), `guest-shutdown`
 - hardware: `guest-get-memory-blocks`, `guest-get-memory-block-info` (nominal 128 MiB
   blocks, never offline-able), `guest-get-cpustats`, `guest-get-disks`, `guest-get-diskstats`
 - freeze: `guest-fsfreeze-freeze`, `-freeze-list`, `-thaw`, `-status` (see below)
@@ -38,6 +45,9 @@ Not registered: `guest-suspend-*`, `guest-fstrim`, `guest-set-vcpus`, `guest-set
   refuses file, exec, set-time, ssh-key, password and shutdown commands, and does
   not write its log. There is no timeout thaw. `/etc/qemu/fsfreeze-hook freeze|thaw`
   runs if it is executable.
+- **A command starts with every signal at its default** and none blocked, whatever the agent's own
+  are (since 0.2.0, the Mac OS X agent's 0.4.1): a shell's `&` starts a process with `SIGINT` ignored,
+  and bash keeps a signal ignored on entry for what it runs.
 - **A command's end is always reported.** One whose exit status the kernel threw away, which it does
   for a process that ignores `SIGCHLD`, is an error from `guest-exec-status`, and not running for
   ever. The agent puts the signal back at its default when it starts.
@@ -50,9 +60,78 @@ Not registered: `guest-suspend-*`, `guest-fstrim`, `guest-set-vcpus`, `guest-set
 - **`guest-set-user-password`** writes the hash straight into `/etc/shadow` if the user is
   there, otherwise `/etc/passwd`, through `/etc/ptmp`. `crypt()` is DES: only the first 8
   characters of a password count.
+- **`guest-network-get-listeners`** answers `{"listeners":[{"protocol","family","address","port"}],
+  "interfaces":[...]}`, as the Mac OS X agent does: TCP sockets in `LISTEN` and UDP sockets with no
+  peer, `address` being `*` or the address a socket is bound to, and `interfaces` being
+  `guest-network-get-interfaces`' answer. IRIX keeps the socket tables in the kernel, and the layout
+  differs between the 32- and 64-bit kernels, so the agent runs `/usr/etc/netstat -an -f inet` and
+  reads its table. That takes 0.5 to 1.2 s of an emulated IP28, so the reply comes later, from the
+  serve loop, once netstat has exited (`commands/listeners.c`). Requests sent meanwhile are held, and
+  answered after it, in order. A netstat that takes more than 30 s is killed and the request fails.
+  IPv4 only: IRIX 6.5 has no IPv6.
+- **The logs never hold the agent up** (since 0.2.0, the Mac OS X agent's 0.4.2). They are opened
+  non-blocking and written with one `write(2)` a line; what a log does not take at once is dropped,
+  counted, and the count logged before the next line it takes. A regular file on a frozen filesystem
+  still blocks, so the log is not written during a freeze.
 - **`guest-get-cpustats`** reports `type: linux`, with IRIX's kernel time as `system`,
   wait as `iowait` and interrupt as `irq`.
 - **MAC addresses** come from a snoop socket, which takes root.
+
+## Sessions
+
+What `docker exec -it` and `kubectl exec -it` are, over a channel that knows only request and
+reply: a command that runs while the host talks to it (since 0.2.0). The Mac OS X agent's extension
+of the protocol (its 0.4.0), with the same commands and answers; upstream qemu-ga has nothing like
+it, and the host tells by `guest-info`. `commands/exec.c` is that agent's, changed only where IRIX
+differs; the pseudo-terminal is `commands/pty.c`.
+
+- `guest-exec` takes three more booleans. `stream`: the output is read as it comes, by
+  `guest-exec-read`, and held back rather than truncated: a stream's unread output past 256 KiB is not
+  read from its pipe, so a command that writes faster than the host reads waits in `write(2)`.
+  `stdin`: stdin stays open for `guest-exec-input` until it says `eof`. `tty`: the command runs on a
+  pseudo-terminal of its own (`_getpty(3C)`, a `/dev/ttyq*`), as the leader of a new session with it
+  as its controlling terminal; stdout and stderr are the terminal, and `rows` and `cols` its size.
+  Either of the last two implies `stream`. Without `tty` the command leads a process group of its
+  own; with it and no `env`, the environment gets `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` where
+  the rc script left them out, `TERM=vt100` unless set, and it starts in the account's home.
+- The terminal's modes are what a host's terminal sends: a new IRIX pty has System V's, with `intr`
+  on DEL, no `susp`, and `istrip`, which clears the eighth bit of what is typed. The agent sets `intr`
+  `^C`, `quit` `^\`, `erase` DEL, `kill` `^U`, `eof` `^D`, `susp` `^Z`, `cs8`, and no `istrip` or tab
+  expansion.
+- `guest-exec-read {pid, max-bytes}` answers what the command wrote since the last read (`out-data`,
+  `err-data`, together at most `max-bytes`, 48 KiB by default), `stdin-pending`, and `exited`, which is
+  true only once the command has exited and everything it wrote has been read: then with its
+  `exitcode` or `signal`, and the pid is forgotten. A pipe kept open by something the command left
+  running does not hold that back. A command whose exit status was lost is an error, once its output
+  has been read.
+- `guest-exec-input {pid, input-data, eof}` queues bytes for stdin (at most 256 KiB unwritten) and
+  answers `stdin-pending`, and `closed` when the command has closed its stdin. On a terminal `eof`
+  is its EOF character, `^D`. It is refused during a freeze, as `guest-exec` is.
+- `guest-exec-resize {pid, rows, cols}` sets the terminal's size; the kernel tells the command with
+  `SIGWINCH`. `guest-exec-signal {pid, signal}` signals the command's process group.
+- A session that is not read for 120 s is sent `SIGHUP`, and `SIGKILL` 30 s later; one that has
+  exited and is not read for 150 s is forgotten. A host that went away leaves nothing behind.
+
+The self-test runs a session of each kind: a terminal's size, an echo and a resize, a pipe's stdin to
+its end with stdout and stderr apart, signals, and ^C with the agent's `SIGINT` ignored. The
+end-to-end suite runs them over the port, with UTF-8 typed on the terminal and 2 MiB held back.
+
+## Not ported from the Mac OS X agent
+
+Everything that agent has had since this one was ported (2026-11-01) is here, but for these:
+
+- **vsock** (`--vsock`, `transport/vsock.c`, the vendored libvsock), and with it 0.3.4's faster vsock
+  transfers and the idle back-off of the vsock poll: IRIX has no vsock driver. Serial is the only
+  transport here, and the port's wait is the one it was.
+- **The netstat applet** (`--applet netstat`, and `guest-exec` of `netstat -an -f inet|inet6`, alone
+  or in a `/bin/sh -c` script, rewritten to it): it stands in for a netstat that is too expensive to
+  poll, from a sysctl that is cheap. IRIX has no such sysctl, and its own netstat is what the agent
+  would run, so there is nothing cheaper to substitute. `guest-network-get-listeners` is the way to
+  ask.
+- **launchd, StartupItems, `--upgrade`'s plist and the Intel build** (0.3.2, 0.3.3, the Intel CI):
+  Mac OS X's own. IRIX has its rc script and inst package.
+- **The `--tty off` and `--path` options**: they exist for vsock-only setups and the Intel releases'
+  launcher.
 
 ## The host's side
 
@@ -152,7 +231,7 @@ as the `irix` organisation's `qemu_guest_agent`. `virtio_serial` is not in the p
 installed from [its own package](https://git.stei.gr/virtualization/virtio-drivers).
 
 ```sh
-inst -a -f qemu_guest_agent-0.1.1.tardist -I qemu_guest_agent   # installs and starts it
+inst -a -f qemu_guest_agent-0.2.0.tardist -I qemu_guest_agent   # installs and starts it
 inst -a -R qemu_guest_agent                                     # stops and removes it
 ```
 

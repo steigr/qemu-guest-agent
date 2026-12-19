@@ -1,10 +1,14 @@
 #include "util.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 /* Out of memory is fatal: the service wrapper restarts the agent. */
 static void oom(void)
@@ -97,9 +101,17 @@ const char *sb_cstr(sbuf *b)
     return b->p;
 }
 
-/* Up to two logs: --log may be given twice. */
+/* Up to two logs: --log may be given twice.
+ *
+ * Both are opened non-blocking and written with one write(2) a line: what a log does not take at
+ * once is dropped and counted, and the count is said before the next line it takes. A console or
+ * FIFO that stops draining would otherwise hold the agent at its next line, and every request with
+ * it (the Mac OS X agent's 0.4.2). O_NONBLOCK does not keep a regular file on a frozen filesystem
+ * from blocking, which is what qga_log_pause is for. O_NOCTTY, so that the console does not become
+ * the terminal of an agent that has none. */
 #define MAX_LOGS 2
-static FILE *log_fps[MAX_LOGS];
+static int log_fds[MAX_LOGS];
+static unsigned long log_dropped[MAX_LOGS];
 static int log_count = 0;
 int qga_verbose = 0;
 static int log_paused = 0;
@@ -111,21 +123,38 @@ void qga_log_pause(int paused)
 
 void qga_log_open(const char *path)
 {
-    FILE *fp = fopen(path, "a");
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_NOCTTY, 0666);
 
-    if (!fp)
+    if (fd < 0) {
         fprintf(stderr, "qemu-guest-agent: cannot open log %s\n", path);
-    else if (log_count < MAX_LOGS)
-        log_fps[log_count++] = fp;
-    else
-        fclose(fp);
+        return;
+    }
+    if (log_count >= MAX_LOGS) {
+        close(fd);
+        return;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    log_fds[log_count] = fd;
+    log_dropped[log_count++] = 0;
+}
+
+/* Writes a line to log k without waiting; returns how many of its bytes the log did not take. */
+static size_t log_write(int k, const char *line, size_t len)
+{
+    ssize_t n;
+
+    do
+        n = write(log_fds[k], line, len);
+    while (n < 0 && errno == EINTR);
+    return n < 0 ? len : len - (size_t)n;
 }
 
 void qga_log(const char *fmt, ...)
 {
-    char ts[32], msg[1024];
+    char ts[32], msg[1024], line[1200];
     time_t now = time(NULL);
     va_list ap;
+    size_t len;
     int k;
 
     if (log_paused)
@@ -135,13 +164,26 @@ void qga_log(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    sprintf(line, "%s qemu-guest-agent: %s\n", ts, msg);      /* 31 + 19 + 1023 + 1 at most */
     if (log_count == 0) {
-        fprintf(stderr, "%s qemu-guest-agent: %s\n", ts, msg);
+        fputs(line, stderr);
         fflush(stderr);
     }
+    len = strlen(line);
     for (k = 0; k < log_count; k++) {
-        fprintf(log_fps[k], "%s qemu-guest-agent: %s\n", ts, msg);
-        fflush(log_fps[k]);
+        if (log_dropped[k] > 0) {
+            char note[128];
+
+            /* Begins a line of its own: the last one may have been cut short. */
+            sprintf(note, "\n%s qemu-guest-agent: %lu bytes of log dropped: the log did not drain\n",
+                    ts, log_dropped[k]);
+            if (log_write(k, note, strlen(note)) != 0) {
+                log_dropped[k] += (unsigned long)len;       /* still not draining */
+                continue;
+            }
+            log_dropped[k] = 0;
+        }
+        log_dropped[k] += (unsigned long)log_write(k, line, len);
     }
 }
 
@@ -153,4 +195,37 @@ int qga_seterr(char *err, size_t errlen, const char *fmt, ...)
     vsnprintf(err, errlen, fmt, ap);
     va_end(ap);
     return 1;
+}
+
+#ifndef NSIG
+#define NSIG 65
+#endif
+
+/* Dispositions set to ignore and the blocked mask both survive exec, and the agent's own are not
+ * the command's to keep: a shell's `&` starts a process with SIGINT and SIGQUIT ignored, and bash
+ * keeps a signal ignored on entry for everything it runs, so ^C in a session would echo and stop
+ * nothing (the Mac OS X agent's 0.4.1, seen live under 10.3's SystemStarter). */
+void qga_default_signals(void)
+{
+    sigset_t none;
+    int s;
+
+    for (s = 1; s < NSIG; s++)
+        if (s != SIGKILL && s != SIGSTOP)
+            signal(s, SIG_DFL);
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+}
+
+/* setenv(), which IRIX 6.5's libc does not have: putenv() of a string that is never freed, since
+ * putenv keeps it. Only for a child about to exec (commands/exec.c), where that costs nothing. */
+int qga_setenv(const char *name, const char *value, int overwrite)
+{
+    char *kv;
+
+    if (!overwrite && getenv(name))
+        return 0;
+    kv = (char *)qga_xmalloc(strlen(name) + strlen(value) + 2);
+    sprintf(kv, "%s=%s", name, value);
+    return putenv(kv);
 }
