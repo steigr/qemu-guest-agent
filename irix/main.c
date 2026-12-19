@@ -140,6 +140,7 @@ int main(int argc, char **argv)
     qga_freeze_register();
     qga_ssh_register();
     qga_user_register();
+    qga_listeners_register();
     qga_exec_register();
     qga_system_register();
     /* rc scripts hand us a minimal environment. */

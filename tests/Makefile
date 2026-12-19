@@ -34,7 +34,7 @@ PORTABLE = core/util.c core/json.c core/base64.c core/dispatch.c \
 	   transport/logstream.c
 SERVE	 = main.c selftest.c transport/serve.c transport/tty.c
 
-IRIX_SRCS  = $(addprefix $(ROOT)/irix/,$(PORTABLE))
+IRIX_SRCS  = $(addprefix $(ROOT)/irix/,$(PORTABLE) commands/pty.c commands/listeners.c)
 MACOS_SRCS = $(addprefix $(ROOT)/macos/,$(PORTABLE) commands/netstat.c)
 
 test: irix macos

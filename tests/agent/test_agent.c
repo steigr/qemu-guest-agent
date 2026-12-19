@@ -881,6 +881,243 @@ test_netstat_more(void)
 }
 #endif
 
+/* -------- sessions: what is refused -------- */
+
+static void
+test_session_more(void)
+{
+    char req[256];
+    qga_i64 pid;
+    json *keep, *r;
+
+    CHECK(error_has("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/true\",\"tty\":true,\"rows\":70000}}",
+                    "rows and cols must be between 0 and 65535"));
+    /* A plain guest-exec is no session. */
+    r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\",\"exit 0\"]}}", &keep);
+    pid = r ? json_obj_get(r, "pid")->i : -1;
+    json_free(keep);
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":%lld}}", pid);
+    CHECK(error_has(req, "is not a session"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld}}", pid);
+    CHECK(error_has(req, "is not a session"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":1,\"cols\":1}}", pid);
+    CHECK(error_has(req, "is not a session"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":1}}", pid);
+    CHECK(error_has(req, "is not a session"));
+    while (pid > 0) {                       /* reaped and forgotten */
+        snprintf(req, sizeof req, "{\"execute\":\"guest-exec-status\",\"arguments\":{\"pid\":%lld}}", pid);
+        r = call(req, &keep);
+        if (!r || json_obj_get(r, "exited")->b)
+            pid = 0;
+        json_free(keep);
+        if (pid)
+            usleep(20000);
+    }
+    CHECK(error_has("{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":999999}}", "does not exist"));
+    CHECK(error_has("{\"execute\":\"guest-exec-read\",\"arguments\":{}}", "Parameter 'pid' is missing"));
+
+    /* Output the host does not read is held back, not lost: past 256 KiB the command waits. A read
+     * takes at most max-bytes. */
+    r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
+             "\"head -c 300000 /dev/zero; echo done\"],\"stream\":true}}", &keep);
+    pid = r ? json_obj_get(r, "pid")->i : -1;
+    json_free(keep);
+    CHECK(pid > 0);
+    if (pid > 0) {
+        sbuf out;
+        int code, k;
+
+        for (k = 0; k < 40; k++) {
+            qga_poll_service();
+            usleep(25000);
+        }
+        snprintf(req, sizeof req, "{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":%lld,\"max-bytes\":1}}", pid);
+        r = call(req, &keep);
+        CHECK(r && strcmp(json_obj_get(r, "out-data")->s, "AA==") == 0 && !json_obj_get(r, "exited")->b);
+        json_free(keep);
+        sb_init(&out);
+        CHECK(session_until(pid, NULL, &out, NULL, &code) && code == 0);
+        CHECK(out.len == 300000 - 1 + 5);
+        sb_free(&out);
+    }
+
+    /* stdin the command does not read: past 256 KiB unwritten, guest-exec-input refuses. */
+    r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sleep\",\"arg\":[\"30\"],\"stdin\":true}}", &keep);
+    pid = r ? json_obj_get(r, "pid")->i : -1;
+    json_free(keep);
+    CHECK(pid > 0);
+    if (pid > 0) {
+        size_t n = 200 * 1024 / 3 * 4, at;
+        char *big = (char *)malloc(n + 200);
+        sbuf out;
+        int code;
+
+        at = (size_t)sprintf(big, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld,\"input-data\":\"", pid);
+        memset(big + at, 'A', n);
+        strcpy(big + at + n, "\"}}");
+        r = call(big, &keep);
+        CHECK(r && json_obj_get(r, "stdin-pending")->i > 0);
+        json_free(keep);
+        CHECK(error_has(big, "bytes behind; send less, later"));
+        free(big);
+        snprintf(req, sizeof req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":9}}", pid);
+        r = call(req, &keep);
+        json_free(keep);
+        sb_init(&out);
+        CHECK(session_until(pid, NULL, &out, NULL, &code) && code == 128 + 9);
+        sb_free(&out);
+    }
+
+    /* A pipe session, without stdin and without a terminal: what each of those refuses. */
+    r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\",\"cat\"],\"stdin\":true}}", &keep);
+    pid = r ? json_obj_get(r, "pid")->i : -1;
+    json_free(keep);
+    CHECK(pid > 0);
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-read\",\"arguments\":{\"pid\":%lld,\"max-bytes\":0}}", pid);
+    CHECK(error_has(req, "max-bytes must be between 1 and"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld,\"input-data\":\"!!\"}}", pid);
+    CHECK(error_has(req, "invalid base64 in 'input-data'"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":24,\"cols\":80}}", pid);
+    CHECK(error_has(req, "has no terminal"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":99}}", pid);
+    CHECK(error_has(req, "is not one"));
+    /* Its end, twice: the second time stdin is already closed. */
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld,\"eof\":true}}", pid);
+    r = call(req, &keep);
+    CHECK(r != NULL);
+    json_free(keep);
+    r = call(req, &keep);
+    CHECK(r && json_obj_get(r, "closed") && json_obj_get(r, "closed")->b);
+    json_free(keep);
+    {
+        sbuf out;
+        int code;
+
+        sb_init(&out);
+        CHECK(session_until(pid, NULL, &out, NULL, &code) && code == 0);
+        sb_free(&out);
+    }
+
+    /* A session that is not stdin's: input refused. And one of a terminal, resized outside the
+     * range, then killed. */
+    r = call("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sleep\",\"arg\":[\"30\"],\"tty\":true}}", &keep);
+    pid = r ? json_obj_get(r, "pid")->i : -1;
+    json_free(keep);
+    CHECK(pid > 0);
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-input\",\"arguments\":{\"pid\":%lld,\"input-data\":\"\"}}", pid);
+    CHECK(error_has(req, "was not started with \\\"stdin\\\""));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":0,\"cols\":80}}", pid);
+    CHECK(error_has(req, "rows and cols must be between 1 and 65535"));
+    snprintf(req, sizeof req, "{\"execute\":\"guest-exec-signal\",\"arguments\":{\"pid\":%lld,\"signal\":9}}", pid);
+    r = call(req, &keep);
+    CHECK(r != NULL);
+    json_free(keep);
+    {
+        sbuf out;
+        int code;
+
+        sb_init(&out);
+        CHECK(session_until(pid, NULL, &out, NULL, &code) && code == 128 + 9);
+        sb_free(&out);
+    }
+}
+
+#ifdef AGENT_IRIX
+extern int guest_interfaces_fail;
+
+/* -------- guest-network-get-listeners (IRIX), from a netstat that prints IRIX's table -------- */
+
+/* Writes text to path, mode 0755: 0, or -1. */
+static int
+write_script(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "w");
+
+    if (!fp)
+        return -1;
+    fputs(text, fp);
+    if (fclose(fp) != 0)
+        return -1;
+    return chmod(path, 0755);
+}
+
+static void
+test_listeners_host(void)
+{
+    static const char table[] =
+        "Active Internet connections (including servers)\n"
+        "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+        "tcp        0      0  192.168.0.2.23         192.168.0.1.49158      ESTABLISHED\n"
+        "tcp        0      0  *.23                   *.*                    LISTEN\n"
+        "tcp        0      0  127.0.0.1.5432         *.*                    LISTEN\n"
+        "tcp        0      0  *.0                    *.*                    CLOSED\n"
+        "udp        0      0  *.111                  *.*                   \n"
+        "udp        0      0  127.0.0.1.1033         10.0.0.1.53           \n"
+        "udp        0      0  nonsense                *.*\n"
+        "tcp        0      0  *.99999                *.*                    LISTEN\n";
+    char script[300], fake[300], failing[300], missing[300], text[400];
+    json *keep, *r, *l;
+
+    snprintf(script, sizeof script, "%s/table", tmpdir);
+    snprintf(fake, sizeof fake, "%s/netstat", tmpdir);
+    snprintf(failing, sizeof failing, "%s/netstat-fails", tmpdir);
+    snprintf(missing, sizeof missing, "%s/no-netstat", tmpdir);
+    snprintf(text, sizeof text, "#!/bin/sh\n[ \"$*\" = \"-an -f inet\" ] || exit 2\nexec cat '%s'\n", script);
+    CHECK(write_script(script, table) == 0);
+    CHECK(write_script(fake, text) == 0);
+    CHECK(write_script(failing, "#!/bin/sh\necho broken\nexit 1\n") == 0);
+
+    qga_listeners_netstat = fake;
+    r = call_waiting("{\"execute\":\"guest-network-get-listeners\",\"id\":\"L\"}", &keep);
+    l = r ? json_obj_get(r, "listeners") : NULL;
+    CHECK(l != NULL);
+    if (l) {
+        static const char want[] =
+            "[{\"protocol\":\"tcp\",\"family\":\"ipv4\",\"address\":\"*\",\"port\":23},"
+            "{\"protocol\":\"tcp\",\"family\":\"ipv4\",\"address\":\"127.0.0.1\",\"port\":5432},"
+            "{\"protocol\":\"udp\",\"family\":\"ipv4\",\"address\":\"*\",\"port\":111}]";
+        sbuf b;
+
+        sb_init(&b);
+        json_serialize(l, &b);
+        CHECK(strcmp(sb_cstr(&b), want) == 0);
+        if (strcmp(sb_cstr(&b), want) != 0)
+            printf("  listeners: %s\n", sb_cstr(&b));
+        sb_free(&b);
+    }
+    CHECK(r && json_obj_get(r, "interfaces") && json_obj_get(r, "interfaces")->type == J_ARR);
+    CHECK(keep && json_obj_get(keep, "id") && strcmp(json_obj_get(keep, "id")->s, "L") == 0);
+    json_free(keep);
+
+    qga_listeners_netstat = failing;
+    CHECK(call_waiting("{\"execute\":\"guest-network-get-listeners\"}", &keep) == NULL);
+    CHECK(keep && strstr(json_obj_get(json_obj_get(keep, "error"), "desc")->s, "failed (status 0x100)") != NULL);
+    json_free(keep);
+
+    qga_listeners_netstat = missing;
+    CHECK(call_waiting("{\"execute\":\"guest-network-get-listeners\"}", &keep) == NULL);
+    CHECK(!qga_pending());
+    json_free(keep);
+
+    /* The interfaces fail: so does the request. */
+    qga_listeners_netstat = fake;
+    guest_interfaces_fail = 1;
+    CHECK(call_waiting("{\"execute\":\"guest-network-get-listeners\"}", &keep) == NULL);
+    CHECK(keep && strstr(json_obj_get(json_obj_get(keep, "error"), "desc")->s, "no interfaces here") != NULL);
+    json_free(keep);
+
+    /* A netstat that does not end is killed, and the request fails. */
+    CHECK(write_script(failing, "#!/bin/sh\nexec sleep 30\n") == 0);
+    qga_listeners_netstat = failing;
+    qga_listeners_timeout = 1;
+    CHECK(call_waiting("{\"execute\":\"guest-network-get-listeners\"}", &keep) == NULL);
+    CHECK(keep && strstr(json_obj_get(json_obj_get(keep, "error"), "desc")->s, "did not finish in time") != NULL);
+    json_free(keep);
+    qga_listeners_timeout = 30;
+    qga_listeners_netstat = "/usr/etc/netstat";
+}
+#endif
+
 int
 main(void)
 {
@@ -905,11 +1142,13 @@ main(void)
     test_netstat_rewrite();
     test_netstat_more();
 #endif
+#ifdef AGENT_IRIX
+    qga_listeners_register();
+    test_later();
+#endif
     test_file();
     test_exec();
-#ifdef AGENT_MACOS
     test_session();
-#endif
     test_logstream();
 
     /* What it leaves out. */
@@ -917,6 +1156,10 @@ main(void)
     test_dispatch_more();
     test_file_more();
     test_exec_more();
+    test_session_more();
+#ifdef AGENT_IRIX
+    test_listeners_host();
+#endif
     test_ssh();
     test_util();
     test_dispatch_full();
