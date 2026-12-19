@@ -15,6 +15,15 @@ static size_t ncmds = 0;
 static int delimit_next = 0;
 int qga_frozen = 0;
 
+/* The request a handler answers later (QGA_LATER): its id, and the reply once qga_answer() made it. */
+static struct {
+    int waiting;                /* qga_answer() not called yet */
+    json *id;                   /* the request's id, NULL if it had none */
+    int noreply;
+    sbuf reply;
+    int ready;
+} later;
+
 void qga_register_ex(const char *name, qga_handler fn, int flags)
 {
     if (ncmds < MAX_COMMANDS) {
@@ -53,6 +62,17 @@ static json *error_obj(const char *klass, const char *desc)
     json_obj_set(e, "desc", json_str(desc));
     json_obj_set(o, "error", e);
     return o;
+}
+
+/* A copy of v that owns what v owned; v is left a null that json_free() frees nothing of. */
+static json *move_out(json *v)
+{
+    json *cp = (json *)qga_xmalloc(sizeof *cp);
+
+    *cp = *v;
+    memset(v, 0, sizeof *v);
+    v->type = J_NULL;
+    return cp;
 }
 
 static void emit(json *resp, sbuf *out)
@@ -116,8 +136,21 @@ void qga_handle(const char *line, size_t len, sbuf *out)
     } else {
         json *ret = NULL;
 
+        int rc;
+
         err[0] = '\0';
-        if (table[k].fn(args, &ret, err, sizeof err) == 0) {
+        rc = table[k].fn(args, &ret, err, sizeof err);
+        if (rc == QGA_LATER) {
+            id = json_obj_get(req, "id");
+            later.waiting = 1;
+            later.ready = 0;
+            later.noreply = (table[k].flags & QGA_NOREPLY) != 0;
+            later.id = id ? move_out(id) : NULL;
+            json_free(ret);
+            json_free(req);
+            return;
+        }
+        if (rc == 0) {
             if (table[k].flags & QGA_NOREPLY) {
                 json_free(ret);
                 json_free(req);
@@ -132,17 +165,54 @@ void qga_handle(const char *line, size_t len, sbuf *out)
     }
 
     id = json_obj_get(req, "id");
-    if (id) {
-        /* Echo the id: move it out of the request into the response. */
-        json *cp = (json *)qga_xmalloc(sizeof *cp);
-
-        *cp = *id;
-        memset(id, 0, sizeof *id);      /* json_free(req) must not free it */
-        id->type = J_NULL;
-        json_obj_set(resp, "id", cp);
-    }
+    if (id)
+        json_obj_set(resp, "id", move_out(id));     /* echo the id */
     json_free(req);
     emit(resp, out);
+}
+
+int qga_pending(void)
+{
+    return later.waiting;
+}
+
+void qga_answer(json *ret, const char *err)
+{
+    json *resp;
+
+    if (!later.waiting) {
+        json_free(ret);
+        return;
+    }
+    later.waiting = 0;
+    if (err) {
+        json_free(ret);
+        resp = error_obj("GenericError", err[0] ? err : "command failed");
+    } else if (later.noreply) {
+        json_free(ret);
+        json_free(later.id);
+        later.id = NULL;
+        return;
+    } else {
+        resp = json_obj();
+        json_obj_set(resp, "return", ret ? ret : json_obj());
+    }
+    if (later.id)
+        json_obj_set(resp, "id", later.id);
+    later.id = NULL;
+    sb_reset(&later.reply);
+    emit(resp, &later.reply);
+    later.ready = 1;
+}
+
+int qga_take_answer(sbuf *out)
+{
+    if (!later.ready)
+        return 0;
+    sb_append(out, later.reply.p, later.reply.len);
+    sb_free(&later.reply);
+    later.ready = 0;
+    return 1;
 }
 
 /* ---- argument helpers ---------------------------------------------------- */

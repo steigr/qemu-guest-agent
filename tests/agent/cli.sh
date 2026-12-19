@@ -125,8 +125,8 @@ wait $agent
 tail -n 1 "$tmp/got" | grep -q '"exited":true.*"exitcode":7' ||
     { fail "guest-exec started with SIGCHLD ignored"; cat "$tmp/got"; }
 
-if [ "$agent_dir" = macos ]; then
-    # A log that filled up says how much it dropped once it drains.
+# A log that filled up says how much it dropped once it drains.
+{
     mkfifo "$tmp/slow"
     exec 4<> "$tmp/slow"
     { i=0; while [ $i -lt 2000 ]; do echo '{"execute":"guest-ping"}'; i=$((i + 1)); done; } > "$tmp/pings"
@@ -149,7 +149,21 @@ if [ "$agent_dir" = macos ]; then
     wait $reader
     grep -q 'bytes of log dropped: the log did not drain' "$tmp/drained" ||
         { fail "dropped log bytes are said"; tail -n 3 "$tmp/drained"; }
+}
 
+if [ "$agent_dir" = irix ]; then
+    # A request answered later holds up the ones after it, though they came in the same read:
+    # guest-network-get-listeners runs a netstat the host does not have, and its error comes after
+    # netstat's end, before the ping's reply. stdin's end does not end the agent before that.
+    printf '{"execute":"guest-network-get-listeners","id":1}\n{"execute":"guest-ping","id":2}\n' |
+        "$bin" --tty - --verbose --log "$tmp/llog" > "$tmp/got"
+    sed -n 1p "$tmp/got" | grep -q '^{"error":{"class":"GenericError","desc":"/usr/etc/netstat failed (status 0x7f00)"},"id":1}$' ||
+        { fail "a request answered later"; cat "$tmp/got"; }
+    expect "the request after one answered later" '{"return":{},"id":2}' "$(sed -n 2p "$tmp/got")"
+    grep -q -- '-> (answered later)' "$tmp/llog" || fail "--verbose says a reply comes later"
+fi
+
+if [ "$agent_dir" = macos ]; then
     # vsock asked for, and no device: said in the log, and stdin/stdout still served.
     got=$(printf '{"execute":"guest-ping"}\n' | "$bin" --tty - --vsock 7700 --log "$tmp/vlog")
     expect "stdin/stdout beside a vsock port that fails" '{"return":{}}' "$got"

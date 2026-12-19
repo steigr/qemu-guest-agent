@@ -3,7 +3,10 @@
  * A vioser port reads as end of file, and polls as hung up, while no host is connected. Nothing is
  * wrong then, so the port stays open: while the host is away it is left out of select() (which would
  * return at once) and tried on a short tick. A port is not reopened for this, since a closed port
- * tells the host's side of the device that the agent has gone. */
+ * tells the host's side of the device that the agent has gone.
+ *
+ * A request that a command answers later (QGA_LATER, core/dispatch.h) holds up the ones after it:
+ * what the host sends meanwhile is kept, unread as requests, and fed once the answer has gone out. */
 #include "serve.h"
 #include "tty.h"
 #include "logstream.h"
@@ -26,6 +29,7 @@
 #define ABSENT_TICK_MS 200              /* how often a port with no host is tried */
 #define WRITE_STALL_MS 3000             /* a peer that drains nothing for this long loses data */
 #define STATS_SECONDS  60
+#define HELD_MAX       (1024 * 1024)    /* input kept while a request is answered later */
 
 typedef struct {
     int    open;
@@ -35,6 +39,7 @@ typedef struct {
     int    nowait;                      /* a log channel: what would block is dropped at once */
     unsigned long dropped;              /* bytes so dropped */
     sbuf   line;
+    sbuf   held;                        /* input that came while a request was being answered later */
     char   name[128];
 } conn;
 
@@ -104,16 +109,36 @@ static void process_line(conn *c, const char *line, size_t len, sbuf *out)
         qga_log("%s <- %.*s", c->name, (int)(len - s > 300 ? 300 : len - s), line + s);
     sb_reset(out);
     qga_handle(line + s, len - s, out);
-    if (qga_verbose)
+    if (qga_verbose && qga_pending())
+        qga_log("%s -> (answered later)", c->name);
+    else if (qga_verbose)
         qga_log("%s -> %.*s", c->name, (int)(out->len > 300 ? 300 : out->len), out->p);
     if (out->len > 0)
         conn_write(c, out->p, out->len);
+}
+
+/* Keeps input for after the pending request's answer. */
+static void hold(conn *c, const unsigned char *buf, size_t n)
+{
+    if (c->held.len + n > HELD_MAX) {
+        qga_log("%s: %lu bytes sent while a request was answered later, dropping them", c->name,
+                (unsigned long)(c->held.len + n));
+        sb_reset(&c->held);
+        sb_reset(&c->line);
+        c->discarding = 1;              /* up to the next newline or 0xFF: a request cut in two */
+        return;
+    }
+    sb_append(&c->held, (const char *)buf, n);
 }
 
 static void feed(conn *c, const unsigned char *buf, size_t n, sbuf *out)
 {
     size_t k;
 
+    if (qga_pending()) {
+        hold(c, buf, n);
+        return;
+    }
     for (k = 0; k < n; k++) {
         unsigned char ch = buf[k];
 
@@ -130,6 +155,10 @@ static void feed(conn *c, const unsigned char *buf, size_t n, sbuf *out)
                 process_line(c, c->line.p ? c->line.p : "", c->line.len, out);
             sb_reset(&c->line);
             c->discarding = 0;
+            if (qga_pending()) {        /* the rest waits for its answer */
+                hold(c, buf + k + 1, n - k - 1);
+                return;
+            }
         } else if (!c->discarding) {
             if (c->line.len >= MAX_LINE) {
                 qga_log("%s: request line too long, discarding", c->name);
@@ -152,6 +181,7 @@ static void conn_close(conn *c)
     ch.wfd = c->wfd;
     tty_close(&ch);
     sb_reset(&c->line);
+    sb_reset(&c->held);
     c->open = 0;
 }
 
@@ -213,15 +243,14 @@ static int service_agent(conn *t, int stdio, sbuf *out, time_t *retry)
     unsigned char buf[4096];
     ssize_t n = read(t->rfd, buf, sizeof buf);
 
-    if (n == 0 && stdio) {
-        conn_close(t);
-        return 1;                       /* stdin's end is the end of a test */
-    }
+    if (n == 0 && stdio)
+        return 1;                       /* stdin's end is the end of a test, once all is answered */
     if (n == 0) {
         if (!t->absent)
             qga_log("%s: no host connected", t->name);
         t->absent = 1;
         sb_reset(&t->line);
+        sb_reset(&t->held);             /* a request it left is answered, into the void */
         t->discarding = 0;              /* the next connection has no stale tail */
         return 0;
     }
@@ -268,9 +297,9 @@ static int log_host_arrived(conn *c, time_t *retry)
 int qga_serve(const qga_serve_cfg *cfg)
 {
     conn t, lt;                         /* the agent's channel, the log stream's */
-    sbuf out, newlog, history;
+    sbuf out, newlog, history, again;
     ls_tail tail;
-    int stdio = strcmp(cfg->tty, "-") == 0;
+    int stdio = strcmp(cfg->tty, "-") == 0, stdin_ended = 0;
     int tty_state = 99, ltty_state = 99;
     time_t tty_next = 0, ltty_next = 0, tail_next = 0;
     time_t stats_next = time(NULL) + STATS_SECONDS;
@@ -278,7 +307,10 @@ int qga_serve(const qga_serve_cfg *cfg)
     memset(&t, 0, sizeof t);
     memset(&lt, 0, sizeof lt);
     sb_init(&t.line);
+    sb_init(&t.held);
+    sb_init(&again);
     sb_init(&lt.line);
+    sb_init(&lt.held);
     sb_init(&out);
     sb_init(&newlog);
     sb_init(&history);
@@ -313,7 +345,7 @@ int qga_serve(const qga_serve_cfg *cfg)
 
         FD_ZERO(&r);
         FD_ZERO(&w);
-        if (t.open && !t.absent) {
+        if (t.open && !t.absent && !stdin_ended) {
             FD_SET(t.rfd, &r);
             maxfd = t.rfd;
         }
@@ -332,9 +364,33 @@ int qga_serve(const qga_serve_cfg *cfg)
         }
         qga_poll_service();             /* child I/O and reaping, also on timeout */
 
-        woken = rc > 0 && t.open && !t.absent && FD_ISSET(t.rfd, &r);
-        if (t.open && (woken || t.absent) && service_agent(&t, stdio, &out, &tty_next))
+        /* A request answered later: its answer, and then what came while it was awaited. */
+        sb_reset(&out);
+        if (qga_take_answer(&out)) {
+            if (qga_verbose)
+                qga_log("%s -> %.*s", t.name, (int)(out.len > 300 ? 300 : out.len), out.p);
+            if (t.open && out.len > 0)
+                conn_write(&t, out.p, out.len);
+        }
+        if (t.open && !qga_pending() && t.held.len > 0) {
+            sb_reset(&again);
+            sb_append(&again, t.held.p, t.held.len);
+            sb_reset(&t.held);
+            feed(&t, (const unsigned char *)again.p, again.len, &out);
+        }
+        if (stdin_ended && !qga_pending() && t.held.len == 0) {
+            conn_close(&t);
             break;
+        }
+
+        woken = rc > 0 && t.open && !t.absent && !stdin_ended && FD_ISSET(t.rfd, &r);
+        if (t.open && !stdin_ended && (woken || t.absent) && service_agent(&t, stdio, &out, &tty_next)) {
+            stdin_ended = 1;
+            if (!qga_pending() && t.held.len == 0) {
+                conn_close(&t);
+                break;
+            }
+        }
 
         /* The log stream: new lines once a second to the log channel, while a host is there. One
          * that arrives gets the history first; that one write may wait, the rest are dropped if
@@ -357,7 +413,10 @@ int qga_serve(const qga_serve_cfg *cfg)
     }
 
     sb_free(&t.line);
+    sb_free(&t.held);
+    sb_free(&again);
     sb_free(&lt.line);
+    sb_free(&lt.held);
     sb_free(&out);
     sb_free(&newlog);
     sb_free(&history);

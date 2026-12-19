@@ -37,4 +37,11 @@ extern int qga_verbose;     /* --verbose: log every request and response */
  * the agent, and with it the thaw. */
 void qga_log_pause(int paused);
 
+/* Every signal to its default and none blocked: what a command starts with, in the child between
+ * fork and exec (commands/exec.c). */
+void qga_default_signals(void);
+
+/* setenv(3), which IRIX 6.5 does not have; the string it puts is never freed. */
+int qga_setenv(const char *name, const char *value, int overwrite);
+
 #endif
