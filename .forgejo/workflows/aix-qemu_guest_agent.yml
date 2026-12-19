@@ -8,11 +8,13 @@
 #            (aix/ci/build-package.sh, mkinstallp), installs it, checks the installed agent, removes
 #            it and installs it again (aix/ci/test-package.sh), and on main publishes the .bff twice:
 #            as the generic package aix_qemu_guest_agent of this organisation (under its version and
-#            latest), and to the verfuegbar publisher (updates.verfüg.bar/aix_qemu_guest_agent/).
+#            latest).
+#   verfuegbar  on main, on a cluster runner (the publisher is reachable only inside the cluster): the
+#            .bff from the registry to the verfuegbar publisher (updates.verfüg.bar/aix_qemu_guest_agent/).
 #
-# There is no AIX runner yet. The package job runs only where the repository variable AIX_RUNNER
-# names one: the label of a host runner that reaches an AIX 7.3 guest (dompteur's aix73) over ssh, as
-# the macOS workflow's runner reaches its Panther guest. Until then nothing is built for AIX here.
+# The package job runs only where the repository variable AIX_RUNNER names a runner: the label of a
+# host runner that reaches an AIX 7.3 guest (dompteur's aix73) over ssh. That is qga-guests-mac (label
+# aix), a host runner on a Mac with dompteur's aix73 beside it.
 # What that guest needs: gcc and make from the AIX Toolbox (dnf install gcc make), bos.adt.insttools
 # for mkinstallp, and root for the ssh user (installp and /etc/inittab).
 #
@@ -118,13 +120,30 @@ jobs:
           export PACKAGES_JWT
           sh src/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.bff"
 
+  # The publisher is reachable only inside the cluster (secrets.PUBLISHER_URL), and the AIX runner
+  # may be outside it (a Mac), so a cluster runner takes the .bff from the registry and publishes it.
+  verfuegbar:
+    needs: package
+    if: ${{ vars.AIX_RUNNER != '' && forgejo.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@v7
       - name: Publish to verfüg.bar
-        if: ${{ forgejo.ref == 'refs/heads/main' }}
         env:
           APPCAST: "false"
+          AUD: ${{ vars.AUD }}
           PUBLISHER_URL: ${{ secrets.PUBLISHER_URL }}
           PUBLISHER_AUDIENCE: ${{ vars.PUBLISHER_AUDIENCE }}
         run: |
           set -eu
-          ver=$(cat version.txt)
-          sh src/ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "out/$PRODUCT-$ver.bff"
+          command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq; }
+          ver=$(sed -n 's/.*QGA_VERSION "\(.*\)".*/\1/p' aix/core/dispatch.h)
+          f="$PRODUCT-$ver.bff"
+          PACKAGES_JWT=$(curl --fail -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$PACKAGES_JWT"
+          mkdir -p out
+          curl --fail -sS -H "Authorization: bearer $PACKAGES_JWT" -o "out/$f" \
+            "${{ forgejo.server_url }}/api/packages/${GITHUB_REPOSITORY%%/*}/generic/$PACKAGE/$ver/$f"
+          sh ci/publisher-client.sh "$PACKAGE" "$ver" "$ver" "out/$f"
