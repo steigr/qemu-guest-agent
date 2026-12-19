@@ -1,9 +1,10 @@
 # qemu-guest-agent
 
 A native QEMU Guest Agent (QGA protocol) for systems QEMU's own agent never ran on: IRIX 6.5 under
-the [IRIS](https://git.stei.gr/irix/iris) emulator, and Mac OS X 10.0 to 10.15 under QEMU. Both
-come from one C89 source that has been ported, not shared: the IRIX agent started as a copy of the
-Mac OS X one, and each now has its own folder, build file, README and release workflow. Their
+the [IRIS](https://git.stei.gr/irix/iris) emulator, Mac OS X 10.0 to 10.15 under QEMU, and HP-UX 11i
+v3 on an emulated PA-RISC A400. All come from one C89 source that has been ported, not shared: the
+IRIX agent started as a copy of the Mac OS X one, the HP-UX agent as a copy of the IRIX one, and each
+now has its own folder, build file, README and release workflow. Their
 drivers are in [virtio-drivers](https://git.stei.gr/virtualization/virtio-drivers).
 
 ## Agents
@@ -11,6 +12,7 @@ drivers are in [virtio-drivers](https://git.stei.gr/virtualization/virtio-driver
 | Agent | Platform | Channel | Version | Package |
 | --- | --- | --- | --- | --- |
 | [aix](aix) | AIX 7.3 on POWER (pseries) | the second virtual terminal, `/dev/vty1` (serial only) | 0.1.0 | `aix_qemu_guest_agent` (installp fileset `qemu_guest_agent.rte`) |
+| [hpux](hpux) | HP-UX 11i v3 (B.11.31), PA-RISC | serial: the Diva card's second port, `/dev/tty0p1` | 0.1.0 | `hpux_qemu_guest_agent` (SD-UX product `qemu-guest-agent`; not yet published: no HP-UX runner) |
 | [irix](irix) | IRIX 6.5 | virtio-serial ([virtio_serial](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/irix/virtio_serial)) | 0.2.0 | `irix_qemu_guest_agent` (inst product `qemu_guest_agent`) |
 | [macos](macos) | Mac OS X 10.0 to 10.5 PowerPC, 10.4 to 10.15 Intel | virtio console or pci-serial, and vsock ([virtio_vsock](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/macos/virtio_vsock)) | 0.4.2 | `macos_qemu_guest_agent` |
 
@@ -21,6 +23,8 @@ The version is `QGA_VERSION` in each agent's `core/dispatch.h`.
 ```
 aix/                 sources, Makefile, tests, README.md, CLAUDE.md; aix/tests/ its host tests
 aix/ci/              builds the installp fileset and installs, removes and installs it again, on AIX
+hpux/                sources, Makefile (HP-UX make, gcc), tests, README.md, CLAUDE.md
+hpux/ci/             builds and checks the SD-UX depot in the HP-UX guest; guest.sh reaches it by ssh
 irix/                sources, Makefile (smake), tests, README.md, CLAUDE.md (the end-to-end suite)
 irix/ci/             builds, installs and describes the inst package in the IRIX guest
 macos/               sources, Makefile, build-intel.sh (the Intel binary), tests, README.md
