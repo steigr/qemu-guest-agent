@@ -20,6 +20,9 @@
 #                bytes as HP-UX's serial port does; the rest of the HP-UX agent is tested by its
 #                --self-test in the guest
 #
+# and publish: ci/publish-package.sh against tests/ci/registry.py, a stand-in for Forgejo's
+# generic package registry (a published version is not replaced).
+#
 # All are built from the agent's portable sources; the guest-only ones (hw, system, freeze, user,
 # install, vsock) are stood in for by agent/guest_<agent>.c and are tested in the guests. The
 # tests live outside irix/ and macos/ so that changing them does not start the guest workflows,
@@ -45,7 +48,7 @@ MACOS_SRCS = $(addprefix $(ROOT)/macos/,$(PORTABLE) commands/netstat.c)
 HPUX_SRCS  = $(addprefix $(ROOT)/hpux/,core/util.c core/json.c core/base64.c core/dispatch.c \
 	     commands/protocol.c commands/file.c)
 
-test: irix macos hpux
+test: irix macos hpux publish
 
 irix: $(OUT)/irix/test_agent $(OUT)/irix/qga-host
 	cd $(OUT)/irix && ./test_agent
@@ -82,7 +85,11 @@ $(OUT)/hpux/test_hpux: $(TESTS)/agent/test_hpux.c $(HPUX_SRCS) $(wildcard $(ROOT
 	mkdir -p $(OUT)/hpux
 	$(CC) $(CFLAGS) $(CPPFLAGS) -iquote $(ROOT)/hpux -o $@ $(TESTS)/agent/test_hpux.c $(HPUX_SRCS)
 
+# ci/publish-package.sh against a stand-in for the registry (python3 and curl).
+publish:
+	sh $(TESTS)/ci/publish.sh
+
 clean:
 	rm -rf $(OUT)
 
-.PHONY: test irix macos hpux clean
+.PHONY: test irix macos hpux publish clean
