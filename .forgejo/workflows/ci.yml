@@ -55,7 +55,7 @@ jobs:
           shellcheck --version | sed -n 2p
           cppcheck --version
       - name: shellcheck
-        run: shellcheck ci/*.sh tests/agent/cli.sh
+        run: shellcheck ci/*.sh tests/agent/cli.sh tests/ci/publish.sh
       - name: cppcheck
         run: cppcheck -q --enable=warning,portability --std=c99 --error-exitcode=1 -i build .
 

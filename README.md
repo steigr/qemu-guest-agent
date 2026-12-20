@@ -60,6 +60,14 @@ in its platform's guest, checks the package there, and publishes it twice:
   `https://updates.xn--verfg-nva.bar/<platform>_qemu_guest_agent/`; the IRIX package is listed on
   [irix.verfüg.bar](https://irix.xn--verfg-nva.bar).
 
+**A version is published once.** `ci/publish-package.sh` looks for each file in the version
+before it uploads: a file that is there with the same bytes is left alone (a re-run), and one there
+with other bytes ends the job before anything is uploaded, since hosts pin the files by SHA-256
+(virtualization/dompteur's `guest/*.tsv`). A rebuild of the same version would make other bytes, so
+a change that is to be built needs a new `QGA_VERSION`, and one that is not (a README) is merged
+with `[skip ci]` in the merge commit's message. `latest` moves only with a new version.
+`REPLACE=1`, by hand, replaces a version that nothing pins yet. `make -C tests publish` tests this.
+
 All tokens are the job's ID token. The registry accepts it through an Authorized Integration whose
 audience is the repository variable `AUD`. The publisher accepts it through its policy for this repository and each
 workflow.
