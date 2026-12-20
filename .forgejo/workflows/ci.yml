@@ -9,7 +9,10 @@
 #          options, the stat applet, the serve loop). Built with -std=c99
 #          -Wall -Wextra -Werror, ASan and UBSan, and --coverage; gcovr's
 #          Cobertura report goes to gocov (code.stei.gr/coverage), then a
-#          coverage gate.
+#          coverage gate. For hpux/, one test: guest-request-part and its
+#          checksums on a channel that loses bytes (tests/agent/test_hpux.c).
+#          The HP-UX agent's coverage is its --self-test in the guest, so
+#          hpux/ is left out of the report and the gate.
 #
 # The agents themselves are compiled, packaged and published by the guest
 # workflows (irix-qemu_guest_agent.yml, macos-qemu_guest_agent.yml) on the IRIX
@@ -78,7 +81,7 @@ jobs:
       - name: Coverage report
         # selftest.c is the agents' own test code, compiled in.
         run: |
-          gcovr --root . --exclude 'tests/' --exclude '.*/selftest\.c' \
+          gcovr --root . --exclude 'tests/' --exclude '.*/selftest\.c' --exclude 'hpux/' \
             --cobertura coverage.xml --txt
           if grep -q 'filename="/' coverage.xml; then
             echo "::error::coverage.xml has absolute paths"; grep 'filename="/' coverage.xml | head; exit 1
@@ -108,6 +111,6 @@ jobs:
           "$bin" upload coverage.xml
       - name: Coverage gate
         run: |
-          gcovr --root . --exclude 'tests/' --exclude '.*/selftest\.c' \
+          gcovr --root . --exclude 'tests/' --exclude '.*/selftest\.c' --exclude 'hpux/' \
             --print-summary --fail-under-line "$COVERAGE_MIN" \
             || { echo "::error::line coverage is below ${COVERAGE_MIN}%"; exit 1; }

@@ -13,6 +13,9 @@
 
 char qga_self_path[1024];
 
+/* Whether in_parts gives each part its "crc32", as dompteur does for an agent that lists it. */
+static int with_crc = 0;
+
 /* The request line, cut into parts of size bytes, sent as dompteur sends one; returns the reply to
  * the last part. */
 static char *in_parts(const char *line, size_t size)
@@ -28,7 +31,14 @@ static char *in_parts(const char *line, size_t size)
         sb_init(&req);
         sb_init(&out);
         base64_encode((const unsigned char *)line + off, n, &enc);
-        sb_puts(&req, "{\"execute\":\"guest-request-part\",\"arguments\":{\"data\":\"");
+        sb_puts(&req, "{\"execute\":\"guest-request-part\",\"arguments\":{");
+        if (with_crc) {
+            char sum[32];
+
+            sprintf(sum, "\"crc32\":%lu,", qga_crc32((const unsigned char *)line + off, n));
+            sb_puts(&req, sum);
+        }
+        sb_puts(&req, "\"data\":\"");
         sb_puts(&req, sb_cstr(&enc));
         sb_puts(&req, off == 0 ? "\",\"first\":true" : "\",\"first\":false");
         sb_puts(&req, off + n == len ? ",\"last\":true}}" : ",\"last\":false}}");
@@ -53,6 +63,7 @@ static void test_parts(void)
     char path[128], *req, *got;
     sbuf data, enc;
     size_t k;
+    int pass;
     FILE *f;
 
     /* A guest-file-write of 20 KB, which is 27 KB of base64: the line no host may send to AIX. */
@@ -65,29 +76,34 @@ static void test_parts(void)
     req = (char *)qga_xmalloc(enc.len + 512);
     if (!req)
         return;
-    sprintf(req, "{\"execute\":\"guest-file-open\",\"arguments\":{\"path\":\"%s\",\"mode\":\"w\"}}", path);
-    got = in_parts(req, 2048);
-    CHECK(strncmp(got, "{\"return\":", 10) == 0);
-    {
-        long handle = atol(got + 10);
-
-        sprintf(req, "{\"execute\":\"guest-file-write\",\"arguments\":{\"handle\":%ld,\"buf-b64\":\"%s\"}}",
-                handle, sb_cstr(&enc));
+    /* Twice: without checksums, and with them. */
+    for (pass = 0; pass < 2; pass++) {
+        with_crc = pass;
+        sprintf(req, "{\"execute\":\"guest-file-open\",\"arguments\":{\"path\":\"%s\",\"mode\":\"w\"}}", path);
         got = in_parts(req, 2048);
-        CHECK(strstr(got, "\"count\":20000") != NULL);
-        sprintf(req, "{\"execute\":\"guest-file-close\",\"arguments\":{\"handle\":%ld}}", handle);
-        got = in_parts(req, 2048);
-        CHECK(strcmp(got, "{\"return\":{}}\n") == 0);
-    }
-    f = fopen(path, "r");
-    CHECK(f != NULL);
-    if (f) {
-        char back[20001];
+        CHECK(strncmp(got, "{\"return\":", 10) == 0);
+        {
+            long handle = atol(got + 10);
 
-        CHECK(fread(back, 1, sizeof back, f) == 20000 && memcmp(back, data.p, 20000) == 0);
-        fclose(f);
+            sprintf(req, "{\"execute\":\"guest-file-write\",\"arguments\":{\"handle\":%ld,\"buf-b64\":\"%s\"}}",
+                    handle, sb_cstr(&enc));
+            got = in_parts(req, 2048);
+            CHECK(strstr(got, "\"count\":20000") != NULL);
+            sprintf(req, "{\"execute\":\"guest-file-close\",\"arguments\":{\"handle\":%ld}}", handle);
+            got = in_parts(req, 2048);
+            CHECK(strcmp(got, "{\"return\":{}}\n") == 0);
+        }
+        f = fopen(path, "r");
+        CHECK(f != NULL);
+        if (f) {
+            char back[20001];
+
+            CHECK(fread(back, 1, sizeof back, f) == 20000 && memcmp(back, data.p, 20000) == 0);
+            fclose(f);
+        }
+        unlink(path);
     }
-    unlink(path);
+    with_crc = 0;
 
     /* The id of the whole request comes back with its reply; a request of one part is one. */
     got = in_parts("{\"execute\":\"guest-ping\",\"id\":\"x7\"}", 5);

@@ -153,6 +153,21 @@ static int reply_is(const char *req, const char *expect)
     return ok;
 }
 
+/* Whether the reply to req has want in it. */
+static int reply_has(const char *req, const char *want)
+{
+    sbuf out;
+    int ok;
+
+    sb_init(&out);
+    qga_handle(req, strlen(req), &out);
+    ok = strstr(sb_cstr(&out), want) != NULL;
+    if (!ok)
+        printf("  req %s\n  got %s  want %s in it\n", req, sb_cstr(&out), want);
+    sb_free(&out);
+    return ok;
+}
+
 static void test_dispatch(void)
 {
     sbuf out;
@@ -200,6 +215,10 @@ static void test_dispatch(void)
         cmds = json_obj_get(ret, "supported_commands");
         CHECK(cmds && cmds->type == J_ARR && cmds->n == qga_ncommands());
         CHECK(json_obj_get(ret, "version") != NULL);
+        /* and the checksums a part of a request may carry: crc32 */
+        cmds = json_obj_get(ret, QGA_PART_CHECKSUMS);
+        CHECK(cmds && cmds->type == J_ARR && cmds->n == 1 && cmds->items[0]->type == J_STR &&
+              strcmp(cmds->items[0]->s, "crc32") == 0);
         json_free(j);
     }
     sb_free(&out);
@@ -227,6 +246,30 @@ static void test_dispatch(void)
                    "\"desc\":\"Failed to decode base64 data in 'data'\"}}\n"));
     CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"first\":true}}",
                    "{\"error\":{\"class\":\"GenericError\",\"desc\":\"Parameter 'data' is missing\"}}\n"));
+    /* With a checksum ("crc32" of what "data" decodes to), as dompteur sends parts to an agent whose
+     * guest-info lists it. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":1045975938,\"data\":\"eyJleGVjdXRlIjoi\",\"first\":true,\"last\":false}}",
+                   "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":2019098313,\"data\":\"Z3Vlc3Qtc3luYyIsImFyZ3VtZW50cyI6\",\"first\":false,\"last\":false}}",
+                   "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":284500247,\"data\":\"eyJpZCI6NX19\",\"first\":false,\"last\":true}}",
+                   "{\"return\":5}\n"));
+    /* A part that lost four characters is still valid base64: only its checksum gives it away. AIX
+     * drops the request with it, so the part that comes after is a request of its own, and broken. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":1045975938,\"data\":\"eyJleGVjdXRlIjoi\",\"first\":true,\"last\":false}}", "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":2019098313,\"data\":\"Z3Vlc3QtYyIsImFyZ3VtZW50cyI6\",\"first\":false,\"last\":false}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum mismatch: "
+                   "'data' has crc32 2323538203, the part says 2019098313\"}}\n"));
+    CHECK(reply_has("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":284500247,\"data\":\"eyJpZCI6NX19\",\"first\":false,\"last\":true}}", "JSON parse error"));
+    /* Once a part had a checksum, a later one without is refused; so is one that is not a crc32. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":1045975938,\"data\":\"eyJleGVjdXRlIjoi\",\"first\":true,\"last\":false}}", "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"data\":\"eyJpZCI6NX19\",\"first\":false,\"last\":true}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum missing: "
+                   "an earlier part of the request had a crc32\"}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":\"284500247\",\"data\":\"eyJpZCI6NX19\",\"first\":true,\"last\":true}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum invalid: "
+                   "'crc32' must be an integer from 0 to 4294967295\"}}\n"));
+    CHECK(qga_crc32((const unsigned char *)"123456789", 9) == 0xCBF43926UL);
 }
 
 /* Runs one request and returns the parsed reply's "return" member (caller frees the

@@ -46,6 +46,7 @@ static int cmd_info(const json *args, json **ret, char *err, size_t errlen)
 {
     json *o = json_obj();
     json *list = json_arr();
+    json *sums;
     size_t k;
 
     (void)args; (void)err; (void)errlen;
@@ -59,6 +60,10 @@ static int cmd_info(const json *args, json **ret, char *err, size_t errlen)
     }
     json_obj_set(o, "version", json_str(QGA_VERSION));
     json_obj_set(o, "supported_commands", list);
+    /* The checksums a part of a request may carry and that are checked (core/dispatch.c). */
+    sums = json_arr();
+    json_arr_add(sums, json_str("crc32"));
+    json_obj_set(o, QGA_PART_CHECKSUMS, sums);
     *ret = o;
     return 0;
 }

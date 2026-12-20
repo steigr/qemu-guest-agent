@@ -17,6 +17,10 @@ resize, typed input, ^C, the exit code), a pipe session with a signal, and `gues
 requests are the exception: see "The channel". It has not run under dompteur itself (`hpux1131`),
 nor with HP C, nor in CI, for which there is no HP-UX runner.
 
+0.2.0 adds checksums to `guest-request-part` (see "Part checksums"). They have been tested on a host
+only (`tests/agent/test_hpux.c` on macOS and Ubuntu, 2026-12-20; the self-test's new cases were
+compiled there, not run): 0.2.0 has not been built or run on HP-UX yet. Its self-test has 189 checks.
+
 Commands:
 
 - protocol: `guest-ping`, `guest-sync`, `guest-sync-id`, `guest-sync-delimited`, `guest-info`,
@@ -38,10 +42,11 @@ Not registered: `guest-suspend-*`, `guest-fstrim`, `guest-set-vcpus`, `guest-set
 
 ### Behaviours worth knowing
 
-- **Requests longer than about 3000 bytes come in parts** (`guest-request-part`, as dompteur's AIX
-  agent takes them; `internal/qga/parts.go` in virtualization/dompteur). A host that sees the command
-  in `guest-info` sends a long request as base64 pieces of at most 2048 bytes, each a line of its own
-  and each answered; the reply to the last is the request's. The pieces add up to 16 MiB at most.
+- **Long requests come in parts** (`guest-request-part`, as the AIX agent takes them;
+  `internal/qga/parts.go` in virtualization/dompteur). A host that sees the command in `guest-info`
+  sends a long request as base64 pieces, each a line of its own and each answered; the reply to the
+  last is the request's. dompteur sends HP-UX no line over 768 bytes, in pieces of 512, and each piece
+  with its checksum ("Part checksums"). The pieces add up to 16 MiB at most.
 - **The port loses what it is sent faster than HP-UX reads it.** See "The channel" below: this is
   HP-UX's, not the agent's, and parts make it rarer, not impossible.
 - **Freeze is a sync.** VxFS freezes through an ioctl that needs OnlineJFS, which the Base OE does not
@@ -107,15 +112,42 @@ socket on the host; QEMU's own `-serial` options do the same. The agent opens it
   **long requests need dompteur's side to change**: smaller parts, and a part sent again when it is
   refused. The agent keeps what it has of a request when one part is refused, as dompteur's Go agent
   does, so a host can send just that part again. A part that loses bytes is almost always refused, as
-  bad JSON or bad base64; but a lost run of bytes can leave valid base64 behind, so a request can in
-  rare cases arrive changed without an error. Nothing in the parts protocol would notice: a checksum
-  would have to be added on both sides. What the agent sends the host arrives whole: every file
+  bad JSON or bad base64; but a lost run of bytes can leave valid base64 behind, and up to 0.1.0 such
+  a request arrived changed without an error (`tests/agent/test_hpux.c`: 16 characters lost from a
+  part of a 20 KB file write, and the agent wrote 19991 bytes and said so). Since 0.2.0 each part
+  carries its checksum: see "Part checksums". What the agent sends the host arrives whole: every file
   read back matched.
 - **A host sends `0xFF` and a `guest-sync-delimited`**, and discards everything up to the reply's
   `0xFF`. After an open, input up to the first newline or `0xFF` is discarded: it may be a stale tail.
 - Writes never block for long: what the host does not drain for 3 s is dropped.
 - A serial port has no notion of a host being there, so nothing is ever "disconnected"; the port is
   reopened every 2 s only after a read error.
+
+### Part checksums
+
+Since 0.2.0 a part may carry `"crc32"`, the CRC-32 (IEEE 802.3: zlib's, Go's `crc32.ChecksumIEEE`)
+of the bytes its `data` decodes to, as an integer from 0 to 4294967295:
+
+```
+{"execute":"guest-request-part","arguments":{"crc32":2019098313,"data":"Z3Vlc3Qtc3luYyIsImFyZ3VtZW50cyI6","first":false,"last":false}}
+```
+
+- **`guest-info` says the agent checks it**: its reply has `"request-part-checksums":["crc32"]`
+  beside `version` and `supported_commands`. The agent ignores arguments it does not know, so 0.1.0
+  takes a part with a `crc32` and checks nothing; a host sends one only to an agent that lists it.
+- **A part that does not match is refused**, before anything of it is taken, with an error whose
+  `desc` starts `part checksum`: `part checksum mismatch: 'data' has crc32 X, the part says Y`; `part
+  checksum invalid: ...` for a `crc32` that is not such an integer; and `part checksum missing: ...`
+  for a part without one when an earlier part of the same request had one, since a run of bytes lost
+  from a part can take its checksum with it. A first part without one starts a request that is not
+  checked.
+- **What came before stays**, as for a part with bad base64: the host sends the refused part again
+  (dompteur: `brokenOnTheWay` in `internal/qga/parts.go`). A refused last part is sent again from the
+  request's start.
+- The checksum makes a part's line up to 19 bytes longer: `"crc32":4294967295,`.
+
+The checksum covers what a part carries, not whether a whole part was lost: a line lost entirely is
+one the agent never answers, and the host's read of its reply times out.
 
 ## Build and test
 
@@ -154,7 +186,7 @@ run. The agent itself needs nothing of gcc's at run time: it links HP-UX's libc 
 depot in tape format with one product, `qemu-guest-agent`, of one fileset, `agent`:
 
 ```sh
-swinstall -s /path/qemu-guest-agent-0.1.0.depot qemu-guest-agent   # installs and starts it
+swinstall -s /path/qemu-guest-agent-0.2.0.depot qemu-guest-agent   # installs and starts it
 swremove qemu-guest-agent                                           # stops and removes it
 ```
 

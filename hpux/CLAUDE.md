@@ -10,7 +10,7 @@ This builds only inside HP-UX: there is no cross compiler, and `commands/` uses 
 
 ```sh
 make             # /var/tmp/qemu-guest-agent.obj/qemu-guest-agent
-make test        # --self-test (177 checks), then tests/stdio.sh
+make test        # --self-test (189 checks), then tests/stdio.sh
 make install     # the binary, /sbin/init.d script, rc links, rc.config.d file
 make depot       # ci/build-package.sh: the SD-UX depot; ci/test-package.sh installs and checks it
 ```
@@ -29,7 +29,7 @@ End to end, the agent was driven by a copy of dompteur's own client (`internal/q
 
 ## Architecture
 
-- `core/`: JSON, base64, the command table, and `qga_handle`, which turns a request line into a reply. Portable. `dispatch.c` also answers `guest-request-part`, putting a long request back together and handling it as one line.
+- `core/`: JSON, base64, the command table, and `qga_handle`, which turns a request line into a reply. Portable. `dispatch.c` also answers `guest-request-part`, putting a long request back together and handling it as one line, and checks each part's `crc32` (README's "Part checksums"). `tests/agent/test_hpux.c`, at the top of the repository, is its host test: `make -C tests hpux`, on any host.
 - `commands/`: one file per command family, each with a `qga_*_register()`. `system.c`, `hw.c`, `freeze.c`, `user.c` and `netstat.c` are where HP-UX lives; `exec.c` is the macOS agent's with HP-UX's terminals; the others are plain POSIX.
 - `transport/serve.c`: the one loop. It frames requests by line and `0xFF`, and `select()`s on the port and on the children of `guest-exec` (`qga_poller`), so requests never wait on a child's pipes.
 - `transport/tty.c`: opens the port raw at 115200 with `VMIN` 1.
@@ -41,7 +41,7 @@ Differences from the blueprint that are on purpose: serial only (no vsock, no TC
 
 ## Non-obvious constraints
 
-- **HP-UX loses serial input it has not read in time**, below any process: real-time priority for the agent changed nothing. QEMU's UART loses nothing and ignores RTS. In lines of 512 bytes nothing was lost; dompteur's parts of 2048 raw bytes (lines of about 2.8 KB) lose about 1 KiB now and then (2 of 100), and a 200 KB file write, about 100 parts, then nearly always fails with `invalid base64 in 'data'`. With the host's part size at 512 (`partSize`, `maxPartLine` in dompteur's `internal/qga/parts.go`) far fewer failed (200 KB writes: 7 of 9 passed), but not none: the host also has to send a refused part again. This is dompteur's to change; the agent cannot.
+- **HP-UX loses serial input it has not read in time**, below any process: real-time priority for the agent changed nothing. QEMU's UART loses nothing and ignores RTS. In lines of 512 bytes nothing was lost; dompteur's parts of 2048 raw bytes (lines of about 2.8 KB) lose about 1 KiB now and then (2 of 100), and a 200 KB file write, about 100 parts, then nearly always fails with `invalid base64 in 'data'`. With the host's part size at 512 (`partSize`, `maxPartLine` in dompteur's `internal/qga/parts.go`) far fewer failed (200 KB writes: 7 of 9 passed), but not none: the host also has to send a refused part again. This is dompteur's to change; the agent cannot. What the agent can do, it does since 0.2.0: a part's `crc32` catches a loss that leaves valid base64, which bad-base64 refusals never could. Keep a refused part from changing what the agent has of the request: dompteur sends just that part again.
 - **The port is at 300 baud after every last close**, which makes QEMU's receive FIFO timeout 133 ms. The agent keeps it open and sets 115200. `stty ... < /dev/tty0p1` from a shell is undone when the shell closes it.
 - **Do not use `/dev/ptmx`.** On this system any ioctl on a slave the agent opened from it (`tcgetattr`, even `I_FIND`) waited for ever, with and without `ptem`/`ldterm` pushed, while the BSD pairs (`/dev/ptym/ptyXY`, `/dev/pty/ttyXY`) work at once. sshd's own ptys are `/dev/pts/N` and work; why ours did not is not known.
 - **A fresh pty is raw, with intr DEL, erase `#` and kill `@`.** `exec.c`'s `sane_terminal` sets what a login terminal has; without it a session has no echo and ^C does nothing.
@@ -52,4 +52,4 @@ Differences from the blueprint that are on purpose: serial only (no vsock, no TC
 
 ## What has run
 
-On virtualization/hpux's VM only (HP-UX B.11.31, September 2010 Base OE, A400 with 4 vCPUs and 2 GiB, QEMU 11.1.3 with that repository's patches), built with gcc 4.2.3: the self-test, the stdio test, the depot's build, install, verify, remove and reinstall, the agent started by its rc script and at boot, and dompteur's client over `/dev/tty0p1`. Never run: HP C, dompteur's `hpux1131` itself (dompteur was not run here; its client was), `dompteur exec -i`/`-t` through dompteur, the CI workflow (there is no HP-UX runner), and a freeze of anything but a sync. Say so rather than implying otherwise.
+On virtualization/hpux's VM only (HP-UX B.11.31, September 2010 Base OE, A400 with 4 vCPUs and 2 GiB, QEMU 11.1.3 with that repository's patches), built with gcc 4.2.3: the self-test, the stdio test, the depot's build, install, verify, remove and reinstall, the agent started by its rc script and at boot, and dompteur's client over `/dev/tty0p1`. 0.2.0 (part checksums) has run on a host only: `tests/agent/test_hpux.c`, and `selftest.c` compiled with clang. Never run: HP C, dompteur's `hpux1131` itself (dompteur was not run here; its client was), `dompteur exec -i`/`-t` through dompteur, the CI workflow (there is no HP-UX runner), and a freeze of anything but a sync. Say so rather than implying otherwise.

@@ -10,7 +10,7 @@ See "What has run" at the end before relying on any of it.
 
 | | |
 | --- | --- |
-| Version | 0.1.0 (`QGA_VERSION` in `core/dispatch.h`) |
+| Version | 0.2.0 (`QGA_VERSION` in `core/dispatch.h`) |
 | Channel | `/dev/vty1`, the pseries' second virtual terminal (`spapr-vty`, `reg=0x30001000` in dompteur). Serial only: AIX has no virtio driver, so no virtio-serial and no vsock. |
 | Started by | init, from `/etc/inittab`: `qemuga:2:respawn:/usr/sbin/qemu-guest-agent --log /var/adm/qemu-guest-agent.log`, after `rctcpip` |
 | Package | installp fileset `qemu_guest_agent.rte` in `qemu_guest_agent-<version>.bff` (`ci/build-package.sh`), published as `aix_qemu_guest_agent` |
@@ -56,6 +56,14 @@ went through 300 times, one of 4600 never; the port stays dead until the guest r
   `{"return":{}}`, the last with the whole request's reply. dompteur's client does this
   (`internal/qga/parts.go`: 2048 bytes a part, lines under 3000) when `guest-info` lists the command,
   and this agent lists it. A request put together from parts may be 1 MiB.
+- **A part may carry its checksum** (0.2.0): `"crc32"`, the CRC-32 (IEEE, Go's
+  `crc32.ChecksumIEEE`) of what its `data` decodes to, an integer from 0 to 4294967295. `guest-info`
+  lists `"request-part-checksums":["crc32"]`, so that a host knows the agent checks it (0.1.0 ignores
+  it). A part that does not match, whose `crc32` is not such an integer, or that has none when an
+  earlier part of the request had one is refused with a `desc` that starts `part checksum`. As with
+  bad base64, AIX's agent then drops the request: dompteur sends AIX's parts once (`DefaultParts`,
+  no retries), and the call fails rather than running a changed request. The HP-UX agent's README,
+  "Part checksums", has the same protocol, and why it is there: a serial port that loses bytes.
 - **The agent never sits in a write while input waits.** The port is non-blocking, and while a reply
   goes out, what arrives is read into the agent's own buffer before the next write
   (`transport/serve.c`). Requests read so are answered in order once the reply has gone.
@@ -72,7 +80,7 @@ make                 # ./qemu-guest-agent
 make test            # --self-test, then tests/stdio.sh
 make install         # /usr/sbin/qemu-guest-agent and its inittab entry; --uninstall takes both away
 ksh ci/build-package.sh /tmp/out    # the installp fileset, needs bos.adt.insttools
-ksh ci/test-package.sh /tmp/out/qemu_guest_agent-0.1.0.bff
+ksh ci/test-package.sh /tmp/out/qemu_guest_agent-0.2.0.bff
 ```
 
 `--install` (and so the fileset's configuration script) also removes the inittab entry `dompteur`
@@ -123,7 +131,9 @@ generic packages as `aix_qemu_guest_agent` (its version and `latest`) and to the
     (the terminal's size, ^C), `dompteur cp` of 1 MiB both ways (in: 4.7 s, in 2,260 requests,
     every long one in parts; out: 0.8 s; the same bytes back), and the shutdown dompteur asks for when
     it stops (`guest-shutdown`: AIX off 67 s later). Idle, the agent uses no CPU.
-- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan.
+- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan; 0.2.0's part
+  checksums on macOS 26 (clang) and Ubuntu 24.04 (gcc 13) only, on 2026-12-20. 0.2.0 has not been
+  built or run on AIX: its self-test has 183 checks.
 - **Not run**: a freeze of `/` and of every filesystem at once, `guest-set-user-password`,
   `guest-set-time`, and the CI workflow's `package` job, for want of an AIX runner. The workflow's
   `host` job runs on the first push.

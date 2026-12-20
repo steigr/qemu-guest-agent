@@ -11,8 +11,8 @@ drivers are in [virtio-drivers](https://git.stei.gr/virtualization/virtio-driver
 
 | Agent | Platform | Channel | Version | Package |
 | --- | --- | --- | --- | --- |
-| [aix](aix) | AIX 7.3 on POWER (pseries) | the second virtual terminal, `/dev/vty1` (serial only) | 0.1.0 | `aix_qemu_guest_agent` (installp fileset `qemu_guest_agent.rte`) |
-| [hpux](hpux) | HP-UX 11i v3 (B.11.31), PA-RISC | serial: the Diva card's second port, `/dev/tty0p1` | 0.1.0 | `hpux_qemu_guest_agent` (SD-UX product `qemu-guest-agent`; not yet published: no HP-UX runner) |
+| [aix](aix) | AIX 7.3 on POWER (pseries) | the second virtual terminal, `/dev/vty1` (serial only) | 0.2.0 | `aix_qemu_guest_agent` (installp fileset `qemu_guest_agent.rte`) |
+| [hpux](hpux) | HP-UX 11i v3 (B.11.31), PA-RISC | serial: the Diva card's second port, `/dev/tty0p1` | 0.2.0 | `hpux_qemu_guest_agent` (SD-UX product `qemu-guest-agent`) |
 | [irix](irix) | IRIX 6.5 | virtio-serial ([virtio_serial](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/irix/virtio_serial)) | 0.2.0 | `irix_qemu_guest_agent` (inst product `qemu_guest_agent`) |
 | [macos](macos) | Mac OS X 10.0 to 10.5 PowerPC, 10.4 to 10.15 Intel | virtio console or pci-serial, and vsock ([virtio_vsock](https://git.stei.gr/virtualization/virtio-drivers/src/branch/main/macos/virtio_vsock)) | 0.4.2 | `macos_qemu_guest_agent` |
 
@@ -44,7 +44,10 @@ binary itself, through its `tests/stdio.sh` and `tests/agent/cli.sh`. The guest-
 guests. `ci.yml` runs the host tests on every pull request and push, with coverage
 ([gocov](https://code.stei.gr/coverage)), and lints `ci/` with shellcheck and the sources with
 cppcheck. The host tests live outside `irix/` and `macos/` so that changing them does not
-rebuild and republish an agent.
+rebuild and republish an agent. For HP-UX there is one, `test_hpux`: `guest-request-part` and its
+checksums, on a channel that loses bytes as HP-UX's serial port does; the rest of that agent is
+tested by its self-test in the guest, and `hpux/` is not in the coverage report. AIX's host tests
+are its own, `aix/tests`, which its workflow runs.
 
 ## Releases
 

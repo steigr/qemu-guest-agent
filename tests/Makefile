@@ -14,7 +14,13 @@
 #   qga-host     the agent itself, main.c and all, as cli.sh runs it: stdin/stdout framing (the
 #                agent's tests/stdio.sh), options, the stat applet, the serve loop
 #
-# Both are built from the agent's portable sources; the guest-only ones (hw, system, freeze, user,
+# and for hpux, one:
+#
+#   test_hpux    agent/test_hpux.c: guest-request-part and its checksums, on a channel that loses
+#                bytes as HP-UX's serial port does; the rest of the HP-UX agent is tested by its
+#                --self-test in the guest
+#
+# All are built from the agent's portable sources; the guest-only ones (hw, system, freeze, user,
 # install, vsock) are stood in for by agent/guest_<agent>.c and are tested in the guests. The
 # tests live outside irix/ and macos/ so that changing them does not start the guest workflows,
 # which build and publish an agent on every change to its directory.
@@ -36,8 +42,10 @@ SERVE	 = main.c selftest.c transport/serve.c transport/tty.c
 
 IRIX_SRCS  = $(addprefix $(ROOT)/irix/,$(PORTABLE) commands/pty.c commands/listeners.c)
 MACOS_SRCS = $(addprefix $(ROOT)/macos/,$(PORTABLE) commands/netstat.c)
+HPUX_SRCS  = $(addprefix $(ROOT)/hpux/,core/util.c core/json.c core/base64.c core/dispatch.c \
+	     commands/protocol.c commands/file.c)
 
-test: irix macos
+test: irix macos hpux
 
 irix: $(OUT)/irix/test_agent $(OUT)/irix/qga-host
 	cd $(OUT)/irix && ./test_agent
@@ -67,7 +75,14 @@ $(OUT)/macos/qga-host: $(TESTS)/agent/guest_macos.c $(MACOS_SRCS) $(addprefix $(
 	$(CC) $(CFLAGS) $(CPPFLAGS) -iquote $(ROOT)/macos -o $@ \
 		$(TESTS)/agent/guest_macos.c $(MACOS_SRCS) $(addprefix $(ROOT)/macos/,$(SERVE))
 
+hpux: $(OUT)/hpux/test_hpux
+	cd $(OUT)/hpux && ./test_hpux
+
+$(OUT)/hpux/test_hpux: $(TESTS)/agent/test_hpux.c $(HPUX_SRCS) $(wildcard $(ROOT)/hpux/core/*.h)
+	mkdir -p $(OUT)/hpux
+	$(CC) $(CFLAGS) $(CPPFLAGS) -iquote $(ROOT)/hpux -o $@ $(TESTS)/agent/test_hpux.c $(HPUX_SRCS)
+
 clean:
 	rm -rf $(OUT)
 
-.PHONY: test irix macos clean
+.PHONY: test irix macos hpux clean

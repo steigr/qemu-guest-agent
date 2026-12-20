@@ -8,7 +8,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define QGA_VERSION "0.1.0"
+#define QGA_VERSION "0.2.0"
 
 /* Handler contract: return 0 and optionally set *ret (NULL means `{}`), or
  * return non-zero after writing a message to err (reported as GenericError).
@@ -34,6 +34,14 @@ void qga_request_delimiter(void);
  * the last with the whole request's reply. qga_handle puts them together. */
 #define QGA_REQUEST_PART "guest-request-part"
 #define QGA_REQUEST_MAX (1024 * 1024)   /* a request put together from parts, at most */
+
+/* A part of a request may carry "crc32", the CRC-32 (IEEE, as Go's crc32.ChecksumIEEE) of what its
+ * "data" decodes to, an integer from 0 to 4294967295. A part whose bytes do not match it is refused
+ * with a description that starts QGA_PART_CHECKSUM_ERR, as is a part without one once an earlier part
+ * of the same request had one. guest-info lists the checksums the agent checks under
+ * QGA_PART_CHECKSUMS: an agent ignores arguments it does not know, so that is how a host tells. */
+#define QGA_PART_CHECKSUMS "request-part-checksums"
+#define QGA_PART_CHECKSUM_ERR "part checksum"
 
 /* Handles one request line (no trailing newline) and appends the complete
  * response, including the trailing '\n', to out. */
