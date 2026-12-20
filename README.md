@@ -77,7 +77,7 @@ Actions variables and secrets:
 | `GUEST_SSH` | variable | macos | `user@host` the runner reaches the PowerPC guest as |
 | `SHARE_DIR` | variable | macos | the share on the runner |
 | `GUEST_SHARE` | variable | macos | the same share in the guest |
-| `AIX_RUNNER` | variable | aix | the label of the runner that reaches an AIX guest; unset (as now): the AIX workflow builds no package |
+| `AIX_RUNNER` | variable | aix | the label of the runner that reaches an AIX guest (now `aix`, qga-guests-mac); unset, the AIX workflow builds no package |
 | `AIX_GUEST_SSH` | variable | aix | `user@host` that runner reaches the AIX guest as (root: installp) |
 | `MACOS_GUEST_PASSWORD` | variable (the organisation's) | macos | the guest account's password, for `sudo` (mkbom runs as root); the scripts read it as `GUEST_PASSWORD` |
 
