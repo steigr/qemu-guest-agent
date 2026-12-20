@@ -108,11 +108,12 @@ tests/       stdio.sh (the binary over stdin/stdout, on AIX and the host); the h
 ## CI and publishing
 
 `.forgejo/workflows/aix-qemu_guest_agent.yml`. Its `host` job runs the host tests, cppcheck and
-shellcheck on an ordinary runner for every change to `aix/`. Its `package` job needs an AIX runner,
-and there is none: it runs only where the repository variable `AIX_RUNNER` names one, a host runner
-that reaches an AIX 7.3 guest over ssh (`AIX_GUEST_SSH`). There it builds, self-tests, packages,
-installs, removes and installs again, and on `main` publishes the `.bff` to the organisation's
-generic packages as `aix_qemu_guest_agent` (its version and `latest`) and to the verfuegbar publisher.
+shellcheck on an ordinary runner for every change to `aix/`. Its `package` job runs where the
+repository variable `AIX_RUNNER` names a runner: a host runner that reaches an AIX 7.3 guest over
+ssh (`AIX_GUEST_SSH`), now qga-guests-mac (label `aix`), with dompteur's `aix73` beside it. There it
+builds, self-tests, packages, installs, removes and installs again, and on `main` publishes the
+`.bff` to the organisation's generic packages as `aix_qemu_guest_agent` (its version and `latest`)
+and to the verfuegbar publisher.
 
 ## What has run
 
@@ -131,9 +132,12 @@ generic packages as `aix_qemu_guest_agent` (its version and `latest`) and to the
     (the terminal's size, ^C), `dompteur cp` of 1 MiB both ways (in: 4.7 s, in 2,260 requests,
     every long one in parts; out: 0.8 s; the same bytes back), and the shutdown dompteur asks for when
     it stops (`guest-shutdown`: AIX off 67 s later). Idle, the agent uses no CPU.
-- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan; 0.2.0's part
-  checksums on macOS 26 (clang) and Ubuntu 24.04 (gcc 13) only, on 2026-12-20. 0.2.0 has not been
-  built or run on AIX: its self-test has 183 checks.
+- **0.2.0, by the workflow's `package` job** in the AIX guest of the `aix` runner, on 2026-12-20
+  (run 73 of `aix-qemu_guest_agent.yml`): built with gcc, the self-test's 183 checks (the part
+  checksums' among them) and `tests/stdio.sh`, the fileset made, installed and checked, and
+  published.
+- **The host tests**, on macOS 15 (clang) and Debian (gcc), with ASan and UBSan; 0.2.0's on macOS 26
+  (clang) and Ubuntu 24.04 (gcc 13), on 2026-12-20, and by the workflow's `host` job.
 - **Not run**: a freeze of `/` and of every filesystem at once, `guest-set-user-password`,
-  `guest-set-time`, and the CI workflow's `package` job, for want of an AIX runner. The workflow's
-  `host` job runs on the first push.
+  `guest-set-time`, and a host sending checked parts to 0.2.0 over `/dev/vty1` (dompteur's AIX path
+  with the agent pinned at 0.2.0).

@@ -24,17 +24,19 @@ On any host, the portable part with ASan and UBSan (what the workflow's `host` j
 make -C aix/tests        # macOS's clang: add CFLAGS='... -Wno-deprecated-declarations' (sprintf)
 ```
 
-There is no AIX runner. A guest to try things on is dompteur's own `aix73`, installed from AIX's DVD
-on a Mac (`dompteur run --release aix73 --install --aix-dvd DVD1.iso --aix-accept-licenses
---network user --k8s-identity=false ...`, with the patched QEMU of virtualization/aix and `-L` for
-SLOF), about 25 minutes to install and 2 more to the agent. `dompteur exec` and `dompteur cp` then
-reach it through its agent (`DOMPTEUR_EXEC_ADDR`). It has headers and make but no compiler:
-gcc13, gcc13-cpp, libgcc13, libstdcplusplus13, gmp, mpfr, libmpc, zlib and libzstd from the AIX
-Toolbox (`rpm -ivh --nodeps`, `/opt/freeware/bin/gcc-13`; link `libgcc_s.a` into
-`/opt/freeware/lib` and `lib64`, which the libgcc package's scripts would have done with a sed it
-lacks), and `bos.adt.insttools` from the DVD's `installp/ppc/bos.adt.other` for mkinstallp.
-Installing the fileset takes `/dev/vty1` from the agent that answers there: a call dompteur had in
-flight then waits out its timeout (some three minutes) before the next one goes through.
+The workflow's `package` job runs on qga-guests-mac (label `aix`, the repository variable
+`AIX_RUNNER`), a host runner on a Mac with an `aix73` beside it. A guest to try things on is
+dompteur's own `aix73`, installed from AIX's DVD on a Mac (`dompteur run --release aix73 --install
+--aix-dvd DVD1.iso --aix-accept-licenses --network user --k8s-identity=false ...`, with the patched
+QEMU of virtualization/aix and `-L` for SLOF), about 25 minutes to install and 2 more to the agent.
+`dompteur exec` and `dompteur cp` then reach it through its agent (`DOMPTEUR_EXEC_ADDR`). It has
+headers and make but no compiler: gcc13, gcc13-cpp, libgcc13, libstdcplusplus13, gmp, mpfr, libmpc,
+zlib and libzstd from the AIX Toolbox (`rpm -ivh --nodeps`, `/opt/freeware/bin/gcc-13`; link
+`libgcc_s.a` into `/opt/freeware/lib` and `lib64`, which the libgcc package's scripts would have
+done with a sed it lacks), and `bos.adt.insttools` from the DVD's `installp/ppc/bos.adt.other` for
+mkinstallp. Installing the fileset takes `/dev/vty1` from the agent that answers there: a call
+dompteur had in flight then waits out its timeout (some three minutes) before the next one goes
+through.
 
 ## Architecture
 
@@ -70,5 +72,6 @@ flight then waits out its timeout (some three minutes) before the next one goes 
 
 On AIX 7.3 TL4 in dompteur's `aix73`: the build, `make test`, a real freeze of `/home`, the fileset
 made, installed, removed and installed again, and dompteur's exec, sessions, cp and shutdown against
-it (`README.md`'s "What has run" has the detail). Not run: a freeze of `/`, the password and time
-commands, and the workflow's package job. Say so rather than implying otherwise.
+it (`README.md`'s "What has run" has the detail), and 0.2.0's build, self-test and package by the
+workflow's package job. Not run: a freeze of `/` and the password and time commands. Say so rather
+than implying otherwise.

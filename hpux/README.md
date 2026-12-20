@@ -15,11 +15,14 @@ comes up by itself at boot (2026-12-18). A copy of dompteur's own client (`inter
 over `/dev/tty0p1`: ping, `guest-exec`, file writes and reads, a terminal session (its size, a
 resize, typed input, ^C, the exit code), a pipe session with a signal, and `guest-shutdown`. Long
 requests are the exception: see "The channel". It has not run under dompteur itself (`hpux1131`),
-nor with HP C, nor in CI, for which there is no HP-UX runner.
+nor with HP C.
 
-0.2.0 adds checksums to `guest-request-part` (see "Part checksums"). They have been tested on a host
-only (`tests/agent/test_hpux.c` on macOS and Ubuntu, 2026-12-20; the self-test's new cases were
-compiled there, not run): 0.2.0 has not been built or run on HP-UX yet. Its self-test has 189 checks.
+0.2.0 adds checksums to `guest-request-part` (see "Part checksums"). Its workflow built it in the
+HP-UX guest on 2026-12-20 (run 75 of `hpux-qemu_guest_agent.yml`, on the `hpux` runner): the
+self-test's 189 checks, the new cases among them, and the stdio test passed, and the depot was
+installed and checked there and published. On a host, `tests/agent/test_hpux.c` (macOS and Ubuntu)
+runs a 20 KB file write over a channel that loses bytes. Not yet run: a host sending checked parts
+over `/dev/tty0p1` itself, so the checksums have caught no real loss yet.
 
 Commands:
 
@@ -207,8 +210,10 @@ The Perl agent dompteur's disc installs now is `/sbin/init.d/dompteur-agent`, on
 share a channel, so they can both run; dompteur's disc is to install this depot in its place.
 
 [`hpux-qemu_guest_agent.yml`](../.forgejo/workflows/hpux-qemu_guest_agent.yml) builds, packages and
-tests the depot in an HP-UX guest and publishes it as the generic package `hpux_qemu_guest_agent`.
-There is no HP-UX runner yet, so it runs only when dispatched, and has never run.
+tests the depot in an HP-UX guest and publishes it as the generic package `hpux_qemu_guest_agent`,
+on a push to `main` that touches `hpux/` and when dispatched. It runs on the `hpux` runner, a host
+runner on a Mac with virtualization/hpux's VM (the workflow's header). 0.2.0 was published so on
+2026-12-20.
 
 ## Source rules
 
