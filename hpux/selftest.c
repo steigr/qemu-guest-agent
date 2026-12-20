@@ -201,6 +201,10 @@ static void test_dispatch(void)
         cmds = json_obj_get(ret, "supported_commands");
         CHECK(cmds && cmds->type == J_ARR && cmds->n == qga_ncommands());
         CHECK(json_obj_get(ret, "version") != NULL);
+        /* and the checksums a part of a request may carry: crc32 */
+        cmds = json_obj_get(ret, QGA_PART_CHECKSUMS);
+        CHECK(cmds && cmds->type == J_ARR && cmds->n == 1 && cmds->items[0]->type == J_STR &&
+              strcmp(cmds->items[0]->s, "crc32") == 0);
         json_free(j);
     }
     sb_free(&out);
@@ -789,6 +793,34 @@ static void test_parts(void)
                    "{\"error\":{\"class\":\"GenericError\",\"desc\":\"invalid base64 in 'data'\"}}\n"));
     CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"data\":\"Z3Vlc3QtcGluZyJ9\",\"first\":false,\"last\":true}}",
                    "{\"return\":{}}\n"));
+    /* With a checksum ("crc32" of what "data" decodes to), as dompteur sends parts to an agent whose
+     * guest-info lists it: the same request, checked. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":1045975938,\"data\":\"eyJleGVjdXRlIjoi\",\"first\":true,\"last\":false}}",
+                   "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":2019098313,\"data\":\"Z3Vlc3Qtc3luYyIsImFyZ3VtZW50cyI6\",\"first\":false,\"last\":false}}",
+                   "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":3155115890,\"data\":\"eyJpZCI6NDJ9fQ==\",\"first\":false,\"last\":true}}",
+                   "{\"return\":42}\n"));
+    /* A part that lost four characters is still valid base64 ("guest-c\",\"arguments\":"): only its
+     * checksum gives it away. It is refused and leaves what came before it, and the part sent again
+     * completes the request. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":1045975938,\"data\":\"eyJleGVjdXRlIjoi\",\"first\":true,\"last\":false}}", "{\"return\":{}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":2019098313,\"data\":\"Z3Vlc3QtYyIsImFyZ3VtZW50cyI6\",\"first\":false,\"last\":false}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum mismatch: "
+                   "'data' has crc32 2323538203, the part says 2019098313\"}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":2019098313,\"data\":\"Z3Vlc3Qtc3luYyIsImFyZ3VtZW50cyI6\",\"first\":false,\"last\":false}}", "{\"return\":{}}\n"));
+    /* Once a part had a checksum, a later part without one is refused, and so is one that is not a
+     * crc32; neither drops what came before. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"data\":\"eyJpZCI6NDJ9fQ==\",\"first\":false,\"last\":true}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum missing: "
+                   "an earlier part of the request had a crc32\"}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":-1,\"data\":\"eyJpZCI6NDJ9fQ==\",\"first\":false,\"last\":true}}",
+                   "{\"error\":{\"class\":\"GenericError\",\"desc\":\"part checksum invalid: "
+                   "'crc32' must be an integer from 0 to 4294967295\"}}\n"));
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"crc32\":3155115890,\"data\":\"eyJpZCI6NDJ9fQ==\",\"first\":false,\"last\":true}}", "{\"return\":42}\n"));
+    /* A first part without one starts a request that is not checked. */
+    CHECK(reply_is("{\"execute\":\"guest-request-part\",\"arguments\":{\"data\":\"eyJleGVjdXRlIjoiZ3Vlc3QtcGluZyJ9\",\"first\":true,\"last\":true}}", "{\"return\":{}}\n"));
+    CHECK(qga_crc32((const unsigned char *)"123456789", 9) == 0xCBF43926UL);
 }
 
 /* guest-network-get-listeners: sshd, which every test system runs, listens on 22. */
