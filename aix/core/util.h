@@ -37,6 +37,9 @@ extern int qga_verbose;     /* --verbose: log every request and response */
  * JFS2 blocks, and a blocked agent cannot thaw (commands/freeze.c). */
 void qga_log_pause(int paused);
 
+/* CRC-32 (IEEE 802.3, zlib's and Go's crc32.ChecksumIEEE) of n bytes at p: from 0 to 0xFFFFFFFF. */
+unsigned long qga_crc32(const unsigned char *p, size_t n);
+
 /* Every signal to its default and none blocked: what a command starts with, in the child between
  * fork and exec (commands/exec.c). */
 void qga_default_signals(void);

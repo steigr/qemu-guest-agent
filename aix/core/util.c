@@ -217,3 +217,28 @@ void qga_default_signals(void)
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);
 }
+
+/* CRC-32 of IEEE 802.3, as zlib and Go's crc32.ChecksumIEEE compute it: what a part of a request
+ * carries in "crc32" (core/dispatch.c). The table is made on first use. */
+unsigned long qga_crc32(const unsigned char *p, size_t n)
+{
+    static unsigned long table[256];
+    static int ready = 0;
+    unsigned long c;
+    size_t i;
+    int k;
+
+    if (!ready) {
+        for (i = 0; i < 256; i++) {
+            c = (unsigned long)i;
+            for (k = 0; k < 8; k++)
+                c = (c & 1) ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = 1;
+    }
+    c = 0xFFFFFFFFUL;
+    for (i = 0; i < n; i++)
+        c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return (c ^ 0xFFFFFFFFUL) & 0xFFFFFFFFUL;
+}

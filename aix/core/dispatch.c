@@ -56,11 +56,40 @@ static json *error_obj(const char *klass, const char *desc)
     return o;
 }
 
-/* What guest-request-part has brought of a request so far. */
+/* What guest-request-part has brought of a request so far. A refused part drops it: dompteur sends
+ * AIX's parts once and gives up on a refusal. */
 static sbuf partial;
 static int partial_open = 0;
+static int partial_checked = 0;     /* a part of the request so far carried "crc32" */
 
 static void emit(json *resp, sbuf *out);
+
+/* A part's "crc32" (dispatch.h's QGA_PART_CHECKSUMS) against dec, what its "data" decoded to: 0 when
+ * the part may be taken, else 1 with err set. *has is set when the part carries one. Once a part of a
+ * request has had one, every later part of it must, so that a run of bytes lost from a part cannot
+ * take its checksum with it. */
+static int part_checksum(const json *args, const sbuf *dec, int *has, char *err, size_t errlen)
+{
+    const json *v = args ? json_obj_get(args, "crc32") : NULL;
+    unsigned long sum;
+
+    *has = 0;
+    if (!v) {
+        if (partial_checked)
+            return qga_seterr(err, errlen, "%s missing: an earlier part of the request had a crc32",
+                              QGA_PART_CHECKSUM_ERR);
+        return 0;
+    }
+    if (v->type != J_INT || v->i < 0 || v->i > (qga_i64)0xFFFFFFFFUL)
+        return qga_seterr(err, errlen, "%s invalid: 'crc32' must be an integer from 0 to 4294967295",
+                          QGA_PART_CHECKSUM_ERR);
+    sum = qga_crc32((const unsigned char *)dec->p, dec->len);
+    if ((qga_i64)sum != v->i)
+        return qga_seterr(err, errlen, "%s mismatch: 'data' has crc32 %lu, the part says %lu",
+                          QGA_PART_CHECKSUM_ERR, sum, (unsigned long)v->i);
+    *has = 1;
+    return 0;
+}
 
 /* A part of a request (dispatch.h's QGA_REQUEST_PART). Returns 1 and has answered when the request
  * was one; the last part is answered with the whole request's reply. */
@@ -69,7 +98,9 @@ static int request_part(const json *args, sbuf *out)
     const json *data = args ? json_obj_get(args, "data") : NULL;
     const json *first = args ? json_obj_get(args, "first") : NULL;
     const json *last = args ? json_obj_get(args, "last") : NULL;
-    sbuf whole;
+    sbuf whole, dec;
+    char err[160];
+    int has = 0;
 
     if (!partial_open) {
         sb_init(&partial);
@@ -84,18 +115,38 @@ static int request_part(const json *args, sbuf *out)
         emit(error_obj("GenericError", "'first' and 'last' must be booleans"), out);
         return 1;
     }
-    if (first && first->b)
+    if (first && first->b) {
         sb_reset(&partial);
-    if (base64_decode(data->s, strlen(data->s), &partial) != 0) {
+        partial_checked = 0;
+    }
+    sb_init(&dec);
+    if (base64_decode(data->s, strlen(data->s), &dec) != 0) {
+        sb_free(&dec);
         sb_reset(&partial);
+        partial_checked = 0;
         emit(error_obj("GenericError", "Failed to decode base64 data in 'data'"), out);
         return 1;
     }
-    if (partial.len > QGA_REQUEST_MAX) {
+    err[0] = '\0';
+    if (part_checksum(args, &dec, &has, err, sizeof err)) {
+        sb_free(&dec);
         sb_reset(&partial);
+        partial_checked = 0;
+        emit(error_obj("GenericError", err), out);
+        return 1;
+    }
+    if (partial.len + dec.len > QGA_REQUEST_MAX) {
+        sb_free(&dec);
+        sb_reset(&partial);
+        partial_checked = 0;
         emit(error_obj("GenericError", "the request is longer than 1048576 bytes"), out);
         return 1;
     }
+    if (dec.len)
+        sb_append(&partial, dec.p, dec.len);
+    sb_free(&dec);
+    if (has)
+        partial_checked = 1;
     if (!last || !last->b) {
         json *o = json_obj();
 
@@ -106,6 +157,7 @@ static int request_part(const json *args, sbuf *out)
     /* The whole request, handled as a line of its own. */
     whole = partial;
     sb_init(&partial);
+    partial_checked = 0;
     if (whole.len == 0)
         emit(error_obj("GenericError", "the request in parts is empty"), out);
     else
