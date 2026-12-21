@@ -12,8 +12,9 @@
 # (virtualization/dompteur's guest/*.tsv), and a rebuild of the same version, as a push that
 # changes only a README or a workflow starts, makes other bytes (the packages carry their build
 # time): such a pin would break. A new build needs a new version to be published. Until
-# 2026-12-21 the job failed here, and so did every push to main that did not bump the version. "latest" follows the version, and moves only when something of
-# it was uploaded, so a re-run of an older commit does not move it back.
+# 2026-12-21 the job failed here, and so did every push to main that did not bump the version.
+# "latest" follows the version, and moves only when something of it was uploaded, so a re-run of
+# an older commit does not move it back.
 #
 # REPLACE=1 deletes the version first and uploads it again, as this script did before
 # 2026-12-20: for a version nothing pins yet, and only by hand.
@@ -49,7 +50,7 @@ if [ "${REPLACE:-}" = 1 ]; then
 fi
 
 # What of the version is to be uploaded: every file not there yet. A file there with other
-# bytes ends the script, before anything is uploaded.
+# bytes ends the script with a warning, before anything is uploaded.
 todo=""
 for file in "$@"; do
 	name=$(basename "$file")
