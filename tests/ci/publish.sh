@@ -1,6 +1,6 @@
 #!/bin/sh
 # ci/publish-package.sh against tests/ci/registry.py: a version is published once, a re-run with
-# the same bytes changes nothing, a rebuild with other bytes is refused before anything is uploaded,
+# the same bytes changes nothing, a rebuild with other bytes publishes nothing but passes with a warning,
 # latest moves only with a new version, ADD=1 adds beside what is there, REPLACE=1 replaces.
 #
 #   sh tests/ci/publish.sh        (make -C tests publish)
@@ -37,11 +37,11 @@ publish 1.0 "$tmp/a/agent-1.0.depot" || fail "re-run with the same bytes: $(cat 
 grep -q "unchanged" "$tmp/out" || fail "re-run did not say unchanged: $(cat "$tmp/out")"
 echo "same bytes again ok"
 
-if publish 1.0 "$tmp/b/agent-1.0.depot"; then fail "other bytes were published over 1.0"; fi
-grep -q "other bytes" "$tmp/out" || fail "refusal does not say why: $(cat "$tmp/out")"
+publish 1.0 "$tmp/b/agent-1.0.depot" || fail "other bytes failed the build: $(cat "$tmp/out")"
+grep -q "::warning::.*other bytes.*publishes nothing" "$tmp/out" || fail "other bytes without a warning: $(cat "$tmp/out")"
 get 1.0 agent-1.0.depot >/dev/null; [ "$(cat "$tmp/got")" = one ] || fail "1.0 was changed"
 get latest agent-latest.depot >/dev/null; [ "$(cat "$tmp/got")" = one ] || fail "latest was changed"
-echo "other bytes refused ok"
+echo "other bytes publish nothing ok"
 
 publish 1.1 "$tmp/b/agent-1.1.depot" || fail "1.1: $(cat "$tmp/out")"
 get latest agent-latest.depot >/dev/null; [ "$(cat "$tmp/got")" = new ] || fail "latest did not move to 1.1"
@@ -56,7 +56,9 @@ ADD=1 publish 1.1 "$tmp/b/agent-intel-1.1.tar.gz" || fail "ADD=1: $(cat "$tmp/ou
 [ "$(get latest agent-latest.depot)" = 200 ] || fail "ADD=1 latest"
 [ "$(get latest agent-intel-latest.tar.gz)" = 200 ] || fail "ADD=1 latest"
 echo other > "$tmp/a/agent-intel-1.1.tar.gz"
-if ADD=1 publish 1.1 "$tmp/a/agent-intel-1.1.tar.gz"; then fail "ADD=1 replaced a file"; fi
+ADD=1 publish 1.1 "$tmp/a/agent-intel-1.1.tar.gz" || fail "ADD=1 with other bytes: $(cat "$tmp/out")"
+get 1.1 agent-intel-1.1.tar.gz >/dev/null; [ "$(cat "$tmp/got")" = intel ] || fail "ADD=1 replaced a file"
+get latest agent-intel-latest.tar.gz >/dev/null; [ "$(cat "$tmp/got")" = intel ] || fail "ADD=1 replaced latest"
 echo "ADD=1 ok"
 
 REPLACE=1 publish 1.0 "$tmp/b/agent-1.0.depot" || fail "REPLACE=1: $(cat "$tmp/out")"
