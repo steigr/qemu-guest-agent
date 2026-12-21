@@ -13,8 +13,10 @@
 #            .bff from the registry to the verfuegbar publisher (updates.verfüg.bar/aix_qemu_guest_agent/).
 #
 # The package job runs only where the repository variable AIX_RUNNER names a runner: the label of a
-# host runner that reaches an AIX 7.3 guest (dompteur's aix73) over ssh. That is qga-guests-mac (label
-# aix), a host runner on a Mac with dompteur's aix73 beside it.
+# runner that reaches an AIX 7.3 guest (dompteur's aix73) over ssh. That is forgejo-runner-zoo's aix-pseries
+# (label aix): every job gets a fresh copy of an AIX installed from its DVD, with gcc 13 and bos.adt.insttools,
+# reached as root@guest. Until 2026-12-21 it was qga-guests-mac, a host runner on a Mac with dompteur's aix73
+# beside it.
 # What that guest needs: gcc and make from the AIX Toolbox (dnf install gcc make), bos.adt.insttools
 # for mkinstallp, and root for the ssh user (installp and /etc/inittab).
 #
@@ -121,7 +123,7 @@ jobs:
           sh src/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.bff"
 
   # The publisher is reachable only inside the cluster (secrets.PUBLISHER_URL), and the AIX runner
-  # may be outside it (a Mac), so a cluster runner takes the .bff from the registry and publishes it.
+  # may be outside it, so a cluster runner takes the .bff from the registry and publishes it.
   verfuegbar:
     needs: package
     if: ${{ vars.AIX_RUNNER != '' && forgejo.ref == 'refs/heads/main' }}
