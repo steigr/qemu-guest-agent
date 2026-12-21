@@ -759,6 +759,10 @@ static void test_session(void)
             CHECK(session_until(pid, "ready", &out, NULL, &code));
             CHECK(session_send(pid, "Aw==", 0));            /* ^C */
             CHECK(session_until(pid, NULL, &out, NULL, &code));
+            /* Failed once on forgejo-runner-zoo's AIX (2026-12-21), and not in 34 runs after it, nor
+             * with the ^C before the exec: what the command ended with says more next time. */
+            if (code != 128 + SIGINT)
+                printf("  ^C: the command ended with %d, output [%s]\n", code, sb_cstr(&out));
             CHECK(code == 128 + SIGINT);
         }
         for (k = 0; k < 2; k++) {
