@@ -5,11 +5,12 @@
 # so no token is configured: the registry through the Authorized Integration whose audience is the repository
 # variable AUD (write:package), the publisher through its policy for this repository and workflow.
 #
-# The hpux runner is a host runner on a Mac (qga-guests-mac), with virtualization/hpux's VM on its own overlay. The
-# publisher is reachable only inside the cluster, so the verfuegbar job, on a cluster runner, takes the depot from the
-# registry and publishes it. While the Mac is away, a push's job waits for it.
+# The hpux runner is forgejo-runner-zoo's hpux-a400: every job gets a fresh copy of an HP-UX installed from its DVDs
+# (dompteur's hpux1131), with gcc 4.2.3 in /usr/local, reached as root@guest. Until 2026-12-21 it was qga-guests-mac,
+# a host runner on a Mac with virtualization/hpux's VM on its own overlay. The publisher is reachable only inside the
+# cluster, so the verfuegbar job, on a cluster runner, takes the depot from the registry and publishes it.
 #
-# The runner is a host runner with ssh to an HP-UX guest (dompteur's hpux1131, or virtualization/hpux's VM); HP-UX
+# The runner has ssh to an HP-UX guest (dompteur's hpux1131, or virtualization/hpux's VM); HP-UX
 # has no share, so the checkout goes in and the depot comes out through ssh. The guest needs a C compiler:
 # HP C (C-ANSI-C, from the Application Software DVD and its codeword) at /opt/ansic/bin/cc, or gcc (HPUX_CC).
 # Where things are comes from Actions variables and secrets, so nothing about the infrastructure is in this
@@ -88,8 +89,11 @@ jobs:
           set -eu
           ver=$(cat version.txt)
           job=/var/tmp/qga-ci-${{ github.run_id }}
-          # COPYFILE_DISABLE and ustar: HP-UX's tar reads neither pax headers nor AppleDouble files.
-          COPYFILE_DISABLE=1 tar -C self -cf - --format ustar hpux \
+          # COPYFILE_DISABLE and ustar: HP-UX's tar reads neither pax headers nor AppleDouble files. A Mac's bsdtar
+          # has to be told; BusyBox's tar (forgejo-runner-zoo's runner) writes ustar already and has no --format.
+          ustar=""
+          ! tar --help 2>&1 | grep -q -- --format || ustar="--format ustar"
+          COPYFILE_DISABLE=1 tar -C self -cf - $ustar hpux \
             | sh self/hpux/ci/guest.sh "rm -rf $job && mkdir -p $job && cd $job && tar xf -"
           cc=""
           [ -z "${HPUX_CC:-}" ] || cc="CC='$HPUX_CC'"
@@ -114,7 +118,7 @@ jobs:
           sh self/ci/publish-package.sh "$PACKAGE" "$ver" "out/$PRODUCT-$ver.depot"
 
   # The publisher is reachable only inside the cluster (secrets.PUBLISHER_URL), and the HP-UX runner
-  # may be outside it (a Mac), so a cluster runner takes the depot from the registry and publishes it.
+  # may be outside it, so a cluster runner takes the depot from the registry and publishes it.
   verfuegbar:
     needs: package
     if: ${{ forgejo.ref == 'refs/heads/main' }}
