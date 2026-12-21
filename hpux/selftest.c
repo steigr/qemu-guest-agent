@@ -547,14 +547,15 @@ static void test_logstream(void)
     unlink(moved);
 }
 
-/* Reads session pid until its output holds want (NULL: until it exits), at most ~10 s. Appends
- * what it read to out and err; *code is the exit code, 128 + a signal, or -1 while it runs. */
-static int session_until(qga_i64 pid, const char *want, sbuf *out, sbuf *err, int *code)
+/* Reads session pid until its output holds want (NULL: until it exits), at most polls reads 20 ms
+ * apart. Appends what it read to out and err; *code is the exit code, 128 + a signal, or -1 while it
+ * runs. */
+static int session_wait(qga_i64 pid, const char *want, sbuf *out, sbuf *err, int *code, int polls)
 {
     int k;
 
     *code = -1;
-    for (k = 0; k < 500; k++) {
+    for (k = 0; k < polls; k++) {
         char req[160];
         json *keep, *r;
         int exited = 0;
@@ -589,6 +590,12 @@ static int session_until(qga_i64 pid, const char *want, sbuf *out, sbuf *err, in
         usleep(20000);
     }
     return 0;
+}
+
+/* session_wait for ~10 s. */
+static int session_until(qga_i64 pid, const char *want, sbuf *out, sbuf *err, int *code)
+{
+    return session_wait(pid, want, out, err, code, 500);
 }
 
 static qga_i64 session_start(const char *req)
@@ -642,20 +649,34 @@ static void test_session(void)
         CHECK(code == 5);
     }
 
-    /* A resize reaches the command as SIGWINCH, and the size it reads is the new one. */
+    /* A resize reaches the command as SIGWINCH, and the size it reads is the new one. HP-UX's pty
+     * now and then signals no one for a resize of its master (1 run in 10 on forgejo-runner-zoo's A400,
+     * 2026-12-21: the command never ran its trap in 60 s, where a kill -WINCH of the same shell never
+     * went astray in 30): so a resize that went unseen is followed by another, to a size of its own,
+     * and the size the command read is the one that reached it. */
     sb_reset(&out);
     pid = session_start("{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"/bin/sh\",\"arg\":[\"-c\","
                         "\"trap 'stty size; exit 0' WINCH; echo ready; while :; do sleep 1; done\"],"
                         "\"tty\":true,\"rows\":24,\"cols\":80}}");
     CHECK(pid > 0);
     if (pid > 0) {
+        int n, seen = 0;
+        char size[32];
+
         CHECK(session_until(pid, "ready", &out, NULL, &code));
-        sprintf(req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":40,\"cols\":132}}", pid);
-        r = call(req, &keep);
-        CHECK(r != NULL);
-        json_free(keep);
-        CHECK(session_until(pid, NULL, &out, NULL, &code));
-        CHECK(strstr(sb_cstr(&out), "40 132") != NULL);
+        for (n = 0; n < 3 && !seen; n++) {
+            if (n)
+                printf("  the resize to %d %d went unseen; resizing again\n", 40 + n - 1, 132 + n - 1);
+            sprintf(req, "{\"execute\":\"guest-exec-resize\",\"arguments\":{\"pid\":%lld,\"rows\":%d,\"cols\":%d}}",
+                    pid, 40 + n, 132 + n);
+            r = call(req, &keep);
+            CHECK(r != NULL);
+            json_free(keep);
+            seen = session_wait(pid, NULL, &out, NULL, &code, 250);
+        }
+        CHECK(seen);
+        sprintf(size, "%d %d", 40 + n - 1, 132 + n - 1);
+        CHECK(strstr(sb_cstr(&out), size) != NULL);
         CHECK(code == 0);
     }
 

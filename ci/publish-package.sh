@@ -7,10 +7,12 @@
 #
 # A version once published is not replaced. Each file is looked for in the version first:
 # one that is there with the same bytes is left as it is, and one that is there with other
-# bytes stops the script before anything is uploaded. Hosts pin a version's files by their
-# SHA-256 (virtualization/dompteur's guest/*.tsv), and a rebuild of the same version, as a
-# push that changes only a README starts, makes other bytes: such a pin would break. A new
-# build needs a new version. "latest" follows the version, and moves only when something of
+# bytes means this build publishes nothing: it says so with a warning and ends well, since the
+# build and its tests passed. Hosts pin a version's files by their SHA-256
+# (virtualization/dompteur's guest/*.tsv), and a rebuild of the same version, as a push that
+# changes only a README or a workflow starts, makes other bytes (the packages carry their build
+# time): such a pin would break. A new build needs a new version to be published. Until
+# 2026-12-21 the job failed here, and so did every push to main that did not bump the version. "latest" follows the version, and moves only when something of
 # it was uploaded, so a re-run of an older commit does not move it back.
 #
 # REPLACE=1 deletes the version first and uploads it again, as this script did before
@@ -58,9 +60,8 @@ for file in "$@"; do
 		if [ "$(sum "$there")" = "$(sum "$file")" ]; then
 			echo "$pkg $ver: $name is there already, with the same bytes"
 		else
-			echo "$pkg $ver: $name is there already, with other bytes (SHA-256 $(sum "$there"); this build's is $(sum "$file"))."
-			echo "A published version is not replaced: give this build a new version, or skip the workflow ([skip ci])."
-			exit 1
+			echo "::warning::$pkg $ver: $name is there already, with other bytes (SHA-256 $(sum "$there"); this build's is $(sum "$file")). A published version is not replaced, so this build publishes nothing: give it a new version to publish it."
+			exit 0
 		fi
 		;;
 	*)
