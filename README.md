@@ -91,3 +91,9 @@ Actions variables and secrets:
 
 The scripts take the same names from the environment and stop when one is missing, rather than
 falling back to a default.
+
+## Mirror
+
+This repository lives at <https://git.stei.gr/virtualization/qemu-guest-agent>;
+<https://github.com/steigr/qemu-guest-agent> is a mirror of it. Pull requests opened on GitHub are imported
+there, reviewed and merged, and reach GitHub with the next export.
